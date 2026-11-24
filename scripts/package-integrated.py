@@ -235,6 +235,18 @@ def main():
             raise RuntimeError("Offline collection did not disclose missing runtime")
         if "storage-state.json" not in diagnostic.namelist():
             raise RuntimeError("Storage diagnostic missing")
+    # Alembic can compile migration sources when the packaged smoke starts.
+    # Ship the reviewed .py files. Remove their derived caches before hashing.
+    migrations = (staging / "_internal/alembic").resolve()
+    for cache in migrations.rglob("__pycache__"):
+        if not cache.resolve().is_relative_to(migrations):
+            raise RuntimeError("Unexpected migration cache path")
+        for compiled in cache.glob("*.pyc"):
+            source = cache.parent / (compiled.name.split(".")[0] + ".py")
+            if not source.is_file():
+                raise RuntimeError(f"Migration source missing for {compiled.name}")
+            compiled.unlink()
+        cache.rmdir()
     for p in staging.rglob("*"):
         if p.is_file() and (
             p.suffix.lower()
