@@ -39,7 +39,7 @@ const devices = preview.sessions[0].devices.map(d => ({ ...d, active: true, prot
 const session = { ...preview.sessions[0], operator: user, device: devices[0], device_id: 2, devices: devices.map(d => ({ role: d.role, device: d })), statistics: { duration_seconds: 300.15 }, channels: preview.statistics.channels.map(c => ({ channel: c.channel, name: c.friendly_name, enabled: true })), sync_tolerance_ms: 1500, sample_count: 600, alert_count: 0, device_name: 'GPM + AT4532', average_power_w: 60, maximum_temperature_c: 81 };
 const paginated = items => ({ items, page: 1, page_size: 100, total: items.length, pages: items.length ? 1 : 0 });
 const scenarios = [
-  ['recovery', '/sessoes'],
+  ['wh-registration', '/equipamentos'], ['recovery', '/sessoes'],
   ['shared', '/compartilhado#synthetic-review-only'],
   ['lost-sources', '/'], ['paused', '/'], ['company', '/identidade-corporativa'], ['portal', '/portal-externo'], ['empty', '/'], ['connected', '/'], ['synchronizing', '/'], ['active', '/'],
   ['degraded', '/'], ['finished', '/'], ['session', '/sessoes/1'],
@@ -100,6 +100,7 @@ try {
           else if (apiPath === '/results-portal/configuration') payload = { configured: true, can_configure: true, url: 'https://api.synthetic.example.test', installation_id: 'synthetic-lab', managed_by_environment: false };
           else if (apiPath.endsWith('/shares') || apiPath.endsWith('/annotations')) payload = paginated([]);
           else if (apiPath === '/build-info') payload = { demo_credentials: null, version: '0.7.1-engineering', environment: 'client-preview', build: 'synthetic-review', build_date: '2026-09-18T14:00:00Z', client_preview: true };
+          else if (apiPath === '/hardware/discovery') payload = [];
           else if (apiPath === '/devices') payload = devices;
           else if (/\/devices\/\d+\/status$/.test(apiPath)) payload = status(Number(apiPath.split('/')[2]));
           else if (apiPath.endsWith('/channels')) payload = session.channels.map(c => ({ ...c, device_id: 1, sensor_type: 'K', unit: '°C', correction_offset: 0, display_order: c.channel }));
@@ -165,6 +166,12 @@ try {
         if (scenario === 'finished') {
           await page.getByRole('button', { name: 'Finalizar ensaio', exact: true }).click();
           await page.getByRole('link', { name: 'Ver resultados' }).waitFor();
+        }
+        if (scenario === 'wh-registration') {
+          await page.getByRole('button', {name:'Novo equipamento'}).click();
+          await page.locator('select[name=protocol]').selectOption('wh_xl32_modbus');
+          assert.equal(await page.locator('input[name=unit]').inputValue(), '1');
+          await page.getByText(/Configure SETUP/).waitFor();
         }
         if (scenario === 'exports') await page.getByText('Exportar', { exact: true }).click();
         if (scenario === 'help' || scenario === 'about') {

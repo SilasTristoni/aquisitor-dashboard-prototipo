@@ -337,6 +337,12 @@ class AcquisitionService:
             return SerialCsvAdapter(device.port, device.baud_rate)
         if device.protocol == "mock_failure":
             return MockFailureAdapter()
+        if device.protocol == "wh_xl32_modbus":
+            from app.adapters.wh_xl32 import WhXl32Adapter
+
+            metadata = device.metadata_json or {}
+            return WhXl32Adapter(device.port, device.baud_rate, metadata.get("modbus_address", 1),
+                                 usb=metadata.get("usb"))
         if device.protocol == "at4532_serial":
             policy = at4532_identity_fallback_policy(device)
             adapter = At4532Adapter(
@@ -487,7 +493,7 @@ class AcquisitionService:
                         protocol=device.protocol,
                         source_role=(
                             "temperature"
-                            if device.protocol == "at4532_serial"
+                            if device.protocol in {"at4532_serial", "wh_xl32_modbus"}
                             else "electrical"
                             if device.protocol == "gpm8213_serial"
                             else "combined"
@@ -517,7 +523,7 @@ class AcquisitionService:
                 raise
         source_role = (
             "temperature"
-            if device.protocol == "at4532_serial"
+            if device.protocol in {"at4532_serial", "wh_xl32_modbus"}
             else "electrical"
             if device.protocol == "gpm8213_serial"
             else "combined"
@@ -959,7 +965,7 @@ class AcquisitionService:
                 db.scalars(
                     select(Device).where(
                         Device.active.is_(True),
-                        Device.protocol.in_(["at4532_serial", "gpm8213_serial"]),
+                        Device.protocol.in_(["at4532_serial", "wh_xl32_modbus", "gpm8213_serial"]),
                     )
                 )
             )
@@ -979,12 +985,13 @@ class AcquisitionService:
             status.update({key: value for key, value in device.items() if key not in status})
             status.setdefault(
                 "source_role",
-                "temperature" if device["protocol"] == "at4532_serial" else "electrical",
+                "temperature" if device["protocol"] in {"at4532_serial", "wh_xl32_modbus"}
+                else "electrical",
             )
             statuses.append(status)
 
-        def selected_status(protocol: str) -> dict | None:
-            candidates = [status for status in statuses if status["protocol"] == protocol]
+        def selected_status(*protocols: str) -> dict | None:
+            candidates = [status for status in statuses if status["protocol"] in protocols]
             if not candidates:
                 return None
 
@@ -1005,7 +1012,7 @@ class AcquisitionService:
             return max(candidates, key=priority)
 
         electrical_status = selected_status("gpm8213_serial")
-        thermal_status = selected_status("at4532_serial")
+        thermal_status = selected_status("at4532_serial", "wh_xl32_modbus")
 
         def source_snapshot(status: dict | None) -> dict:
             if status is None:

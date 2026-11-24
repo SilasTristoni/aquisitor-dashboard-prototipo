@@ -61,6 +61,7 @@ class DeviceInput(BaseModel):
         "serial_csv",
         "mock_failure",
         "at4532_serial",
+        "wh_xl32_modbus",
         "gpm8213_serial",
         "temperature_file",
         "electrical_file",
@@ -71,7 +72,13 @@ class DeviceInput(BaseModel):
 
     @model_validator(mode="after")
     def physical_defaults(self) -> "DeviceInput":
-        if self.protocol == "at4532_serial" and self.baud_rate is None:
+        if self.protocol == "wh_xl32_modbus":
+            unit = self.metadata.get("modbus_address", 1)
+            if type(unit) is not int or not 1 <= unit <= 247:
+                raise ValueError("Endereço Modbus deve estar entre 1 e 247")
+            self.connection_type = "serial"
+            self.model = "WH-XL-32"
+        if self.protocol in {"at4532_serial", "wh_xl32_modbus"} and self.baud_rate is None:
             self.baud_rate = 19200
         return self
 

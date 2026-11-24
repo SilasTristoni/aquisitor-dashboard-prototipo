@@ -376,22 +376,23 @@ async def test_real_sqlite_full_rollback_and_restored_capacity(client, monkeypat
     }
     original = runtime.buffer[:]
 
-    def constrained():
-        db = SessionLocal()
-        db.execute(text(f"PRAGMA max_page_count={page_count}"))
-        return db
+    # SQLite applies the page limit per connection. Restore the handle that was limited.
+    with engine.connect() as limited:
+        def constrained():
+            db = SessionLocal(bind=limited)
+            db.execute(text(f"PRAGMA max_page_count={page_count}"))
+            return db
 
-    monkeypatch.setattr("app.services.acquisition.SessionLocal", constrained)
-    try:
-        with pytest.raises(OperationalError) as error:
-            await service._flush(ids[source], runtime)
-        assert error.value.orig.sqlite_errorcode == sqlite3.SQLITE_FULL
-        assert runtime.buffer == original and runtime.persisted_count == 0
-        assert sample_counts() == (0, 0)
-    finally:
-        monkeypatch.setattr("app.services.acquisition.SessionLocal", SessionLocal)
-        with engine.connect() as connection:
-            connection.exec_driver_sql("PRAGMA max_page_count=1073741823")
+        monkeypatch.setattr("app.services.acquisition.SessionLocal", constrained)
+        try:
+            with pytest.raises(OperationalError) as error:
+                await service._flush(ids[source], runtime)
+            assert error.value.orig.sqlite_errorcode == sqlite3.SQLITE_FULL
+            assert runtime.buffer == original and runtime.persisted_count == 0
+            assert sample_counts() == (0, 0)
+        finally:
+            monkeypatch.setattr("app.services.acquisition.SessionLocal", SessionLocal)
+            limited.exec_driver_sql("PRAGMA max_page_count=1073741823")
     await service._flush(ids[source], runtime)
     await service._flush(ids[source], runtime)
     assert sample_counts()[source] == len(original)

@@ -146,6 +146,19 @@ def _apply_migrations(runtime: Path) -> None:
     command.upgrade(configuration, "head")
 
 
+def _validate_portable_database(path: Path) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        revision = db.execute("SELECT version_num FROM alembic_version").fetchall()
+        tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master")}
+        if revision not in ([("0014_source_availability",)], [("0015_session_recovery",)]):
+            raise RuntimeError("A base selecionada deve ser uma cópia ThermoPower R5 ou R6/R7.")
+        if not {"measurement_sessions", "devices", "users", "temperature_samples"} <= tables:
+            raise RuntimeError("Banco portátil incompleto. Verifique a origem da cópia.")
+
+
 def main() -> None:
     # Offline diagnostic collection must bypass the app mutex, migrations and acquisition.
     if "--diagnostic-worker" in sys.argv or "--export-local-diagnostic" in sys.argv:
@@ -155,6 +168,8 @@ def main() -> None:
         return
     mutex_name = os.environ.get("THERMOPOWER_MUTEX_NAME", "ThermoPowerMonitorRunning")
     if not _acquire_single_instance(mutex_name):
+        if "--diagnose-wh-xl32" in sys.argv:
+            raise SystemExit(2)
         if "--characterize-at4532-repeated-celsius" in sys.argv:
             raise RuntimeError("Feche o ThermoPower antes da caracterização Celsius.")
         import ctypes
@@ -165,6 +180,14 @@ def main() -> None:
             "ThermoPower Monitor",
             0x40,
         )
+        return
+    if "--diagnose-wh-xl32" in sys.argv:
+        from app.engineering.wh_xl32_diagnostic import main as diagnose
+
+        try:
+            diagnose(sys.argv[sys.argv.index("--diagnose-wh-xl32") + 1:])
+        finally:
+            _release_single_instance()
         return
     runtime = _runtime_root()
     application = _application_directory()
@@ -178,6 +201,8 @@ def main() -> None:
         finally:
             _release_single_instance()
         return
+    if os.environ.get("THERMOPOWER_PORTABLE_EXISTING") == "1":
+        _validate_portable_database(application / "data" / "thermopower.db")
     _configure_environment(runtime, application)
     _apply_migrations(runtime)
     # Alembic's logging configuration may replace root handlers while applying migrations.

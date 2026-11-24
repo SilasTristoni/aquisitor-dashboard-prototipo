@@ -162,3 +162,8 @@ Se aparecer aviso de armazenamento, verifique espaço livre e disponibilidade do
 banco. Preserve a aplicação aberta enquanto houver dados pendentes que possam ser
 gravados após corrigir o problema. Não exclua o banco, o arquivo de lock ou arquivos
 de journal. Use uma única instância de aquisição por banco.
+
+
+## 33. WH-XL-32 e inicialização pelo pendrive (R7)
+
+Configure SETUP → Mode → Modbus, °C, 19200 baud, 8-N-1 e endereço 1, ou informe os valores configurados no painel. Feche Instrument V1.8.7. Em Equipamentos, crie um cadastro WH-XL-32 e associe a COM. Use Testar em etapas e selecione a fonte em Tempo real. Canais possivelmente OPEN aparecem sem temperatura. O pacote inclui WH_XL32_MODBUS.md com diagnóstico e PORTABLE_WINDOWS.md com atualização, backup e rollback. Abra Iniciar-ThermoPower-R7.bat após preparar Dados-R7 conforme o guia.

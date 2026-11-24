@@ -135,6 +135,8 @@ def _device_input_metadata(payload: DeviceInput) -> dict:
 
 
 def _source_protocol_error(role: str, device: Device) -> str | None:
+    if role == "electrical" and device.protocol == "wh_xl32_modbus":
+        return "WH-XL-32 é uma fonte térmica."
     if role == "electrical" and device.protocol == "at4532_serial":
         return "O AT4532 não pode ser usado como fonte elétrica."
     if role == "thermal" and device.protocol == "gpm8213_serial":
@@ -373,7 +375,7 @@ def create_device(payload: DeviceInput, db: Db, _: User = Depends(require_roles(
                 device_id=device.id,
                 channel=channel,
                 name=f"Termopar {channel}",
-                enabled=channel <= 8,
+                enabled=payload.protocol == "wh_xl32_modbus" or channel <= 8,
                 color=colors[(channel - 1) % len(colors)],
             )
         )
@@ -517,6 +519,9 @@ def update_device(
             for field in _AT4532_SERVER_METADATA_FIELDS
             if field in current_metadata
         }
+    protocols = {device.protocol, payload.protocol}
+    if len(protocols) > 1 and "wh_xl32_modbus" in protocols:
+        raise HTTPException(409, "Crie um novo cadastro para preservar a identidade histórica.")
     for field, value in payload.model_dump(exclude={"metadata", "serial_settings"}).items():
         setattr(device, field, value)
     metadata = _device_input_metadata(payload)
@@ -707,6 +712,33 @@ async def export_complete_diagnostic(
     )
 
 
+async def _test_wh_xl32(device: Device) -> dict:
+    # Observe an active reader or take the same per-port reservation as connect.
+    if device.id in acquisition_service.runtimes:
+        status = await acquisition_service.status(device.id)
+        latest = status.get("latest_reading") or {}
+        error = status.get("last_error")
+    else:
+        try:
+            async with acquisition_service.diagnostic_port(device.port or ""):
+                adapter = acquisition_service._adapter_for(device)
+                try:
+                    await adapter.connect()
+                    latest = (await adapter.sweep()).model_dump(mode="json")
+                finally:
+                    await adapter.disconnect()
+            error = None
+        except (OSError, RuntimeError, ValueError) as exc:
+            error, latest = str(exc), {}
+    qualities = latest.get("channel_quality", [])
+    ok = len(qualities) == 32 and not error
+    message = error or (f"{qualities.count('good')} canais válidos, "
+                        f"{qualities.count('open_sensor')} possíveis OPEN.")
+    return {"detected_channels": len(qualities), "physical_validation": "pending",
+            "stages": [{"key": "reading", "label": "WH-XL-32 · Modbus RTU 03",
+                        "status": "passed" if ok else "failed", "message": message}]}
+
+
 @router.post("/devices/{device_id}/test")
 async def test_device_connection(
     device_id: int, db: Db, _: User = Depends(require_roles("admin", "operator"))
@@ -716,6 +748,8 @@ async def test_device_connection(
     device = db.get(Device, device_id)
     if not device:
         raise HTTPException(status_code=404, detail="Equipamento não encontrado")
+    if device.protocol == "wh_xl32_modbus":
+        return await _test_wh_xl32(device)
     if was_connected:
         return await protocol_probe_service.run(device, "full")
     try:

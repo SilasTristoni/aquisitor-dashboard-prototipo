@@ -51,6 +51,7 @@ export default function DevicesDiscoveryPage() {
   const [discoveries, setDiscoveries] = useState<Discovery[]>([]);
   const [statuses, setStatuses] = useState<Record<number, any>>({});
   const [test, setTest] = useState<any>(null);
+  const [createProtocol, setCreateProtocol] = useState("simulator");
   const [showCreate, setShowCreate] = useState(false);
   const [loadingDiscovery, setLoadingDiscovery] = useState(false);
   const [error, setError] = useState("");
@@ -116,13 +117,13 @@ export default function DevicesDiscoveryPage() {
           manufacturer: data.get("manufacturer") || null,
           model: data.get("model") || null,
           serial_number: data.get("serial") || null,
-          connection_type: data.get("connection"),
+          connection_type: createProtocol === "wh_xl32_modbus" ? "serial" : data.get("connection"),
           protocol: data.get("protocol"),
           port: data.get("port") || null,
           baud_rate: data.get("baud") ? Number(data.get("baud")) : null,
           active: true,
-          metadata: {},
-          serial_settings: {
+          metadata: data.get("protocol") === "wh_xl32_modbus" ? {modbus_address: Number(data.get("unit") || 1)} : {},
+          serial_settings: createProtocol === "wh_xl32_modbus" ? { data_bits: 8, parity: "N", stop_bits: 1 } : {
             data_bits: data.get("data_bits") ? Number(data.get("data_bits")) : null,
             parity: data.get("parity") || null,
             stop_bits: data.get("stop_bits") ? Number(data.get("stop_bits")) : null,
@@ -155,7 +156,7 @@ export default function DevicesDiscoveryPage() {
   }
 
   async function testConnection(device: Device, mode: "identity" | "read" | "full") {
-    if (statuses[device.id]?.connected) {
+    if (device.protocol !== "wh_xl32_modbus" && statuses[device.id]?.connected) {
       setTest({ loading: true });
       try {
         setTest(await api(`/devices/${device.id}/protocol-probe`, {
@@ -417,6 +418,7 @@ export default function DevicesDiscoveryPage() {
                 <div><span>BAUD RATE</span><strong>{device.baud_rate?.toLocaleString("pt-BR") || "Não confirmado"}</strong></div>
                 <div><span>ÚLTIMA CONEXÃO</span><strong>{formatDate(device.last_connected_at)}</strong></div>
               </div>
+              {device.protocol === "wh_xl32_modbus" && <p className="hint">Modbus RTU · endereço {Number(device.metadata?.modbus_address ?? 1)} · 32 canais{status.latest_reading && <> · {status.valid_channels} válidos · {status.latest_reading.channel_quality.filter((q: string) => q === "open_sensor").length} possíveis OPEN · última varredura {formatDate(status.last_message_at)}</>}{status.observed_interval_ms != null && <> · intervalo {Math.round(status.observed_interval_ms)} ms</>}{status.last_error && <> · {status.last_error}</>}</p>}
               <div className="device-actions">
                 {device.protocol === "at4532_serial" || device.protocol === "gpm8213_serial" ? <>
                   <button className="button secondary" disabled={Boolean(test?.loading)} onClick={() => void testConnection(device, "identity")}><FlaskConical /> Testar identificação</button>
@@ -488,19 +490,20 @@ export default function DevicesDiscoveryPage() {
             <div className="form-grid">
               <label className="field"><span>Nome</span><input name="name" required /></label>
               <label className="field"><span>Fabricante</span><input name="manufacturer" /></label>
-              <label className="field"><span>Modelo</span><input name="model" /></label>
+              <label className="field"><span>Modelo</span>{createProtocol === "wh_xl32_modbus" ? <input value="WH-XL-32" readOnly /> : <input name="model" />}</label>
               <label className="field"><span>Número de série</span><input name="serial" /></label>
-              <label className="field"><span>Conexão</span><select name="connection"><option value="simulator">Simulador</option><option value="serial">Serial / USB</option></select></label>
-              <label className="field"><span>Protocolo</span><select name="protocol"><option value="simulator">Simulador</option><option value="at4532_serial">AT4532 (pendente de homologação)</option><option value="gpm8213_serial">GPM-8213 (pendente de homologação)</option><option value="serial_json">Serial JSON</option><option value="serial_csv">Serial CSV (não homologado)</option></select></label>
-              <label className="field"><span>Porta detectada</span><select name="port"><option value="">Virtual / selecionar depois</option>{discoveries.map((item) => <option key={item.port} value={item.port}>{item.port} · {item.description}</option>)}</select></label>
-              <label className="field"><span>Baud rate</span><select name="baud" defaultValue=""><option value="">Não confirmado (AT4532 usa 19200)</option><option>9600</option><option>19200</option><option>57600</option><option>115200</option></select></label>
-              <label className="field"><span>Data bits</span><select name="data_bits" defaultValue=""><option value="">Não confirmado</option>{[5, 6, 7, 8].map((value) => <option key={value}>{value}</option>)}</select></label>
+              <label className="field"><span>Conexão</span>{createProtocol === "wh_xl32_modbus" ? <input value="Serial / USB" readOnly /> : <select name="connection"><option value="simulator">Simulador</option><option value="serial">Serial / USB</option></select>}</label>
+              <label className="field"><span>Protocolo</span><select name="protocol" value={createProtocol} onChange={(e) => setCreateProtocol(e.target.value)}><option value="wh_xl32_modbus">WH-XL-32 · Modbus RTU</option><option value="simulator">Simulador</option><option value="at4532_serial">AT4532 (pendente de homologação)</option><option value="gpm8213_serial">GPM-8213 (pendente de homologação)</option><option value="serial_json">Serial JSON</option><option value="serial_csv">Serial CSV (não homologado)</option></select></label>
+              {createProtocol === "wh_xl32_modbus" && <label className="field"><span>Endereço Modbus (19200 baud, 8-N-1)</span><input name="unit" type="number" min="1" max="247" defaultValue="1" required /><small>Configure SETUP → Mode → Modbus. Feche Instrument V1.8.7 para liberar a porta.</small></label>}
+              <label className="field"><span>Porta detectada</span><select name="port"><option value="">Selecionar depois</option>{discoveries.map((item) => <option key={item.port} value={item.port}>{item.port} · {item.description}</option>)}</select></label>
+              <label className="field"><span>Baud rate</span><select name="baud" defaultValue=""><option value="">{createProtocol === "wh_xl32_modbus" ? "19200 (padrão)" : "Não confirmado (AT4532 usa 19200)"}</option><option>9600</option><option>19200</option><option>57600</option><option>115200</option></select></label>
+              {createProtocol !== "wh_xl32_modbus" && <><label className="field"><span>Data bits</span><select name="data_bits" defaultValue=""><option value="">Não confirmado</option>{[5, 6, 7, 8].map((value) => <option key={value}>{value}</option>)}</select></label>
               <label className="field"><span>Parity</span><select name="parity" defaultValue=""><option value="">Não confirmada</option><option value="N">N</option><option value="E">E</option><option value="O">O</option><option value="M">M</option><option value="S">S</option></select></label>
               <label className="field"><span>Stop bits</span><select name="stop_bits" defaultValue=""><option value="">Não confirmado</option><option value="1">1</option><option value="1.5">1,5</option><option value="2">2</option></select></label>
               <label className="field"><span>Timeout (s)</span><input name="timeout" type="number" min="0.05" max="30" step="0.05" /></label>
               <label className="field"><span>Read timeout (s)</span><input name="read_timeout" type="number" min="0.05" max="30" step="0.05" /></label>
               <label className="field"><span>Terminador</span><input name="terminator" placeholder="Não confirmado" /></label>
-              <label className="field"><span>Framing</span><input name="framing" placeholder="Não confirmado" /></label>
+              <label className="field"><span>Framing</span><input name="framing" placeholder="Não confirmado" /></label></>}
             </div>
             <p className="hint"><Cable /> A seleção da porta não confirma o protocolo do instrumento.</p>
             <div className="modal-actions"><button type="button" className="button ghost" onClick={() => setShowCreate(false)}>Cancelar</button><button className="button primary"><Save /> Salvar</button></div>

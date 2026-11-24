@@ -323,9 +323,9 @@ class UsbDeviceDiscoveryService:
             }
         if vid == 0x1A86 and pid == 0x7523:
             return {
-                "device": "Conversor CH340; AT4532 apenas como candidato",
-                "protocol": "at4532_serial",
-                "status": "possible_at4532",
+                "device": "Conversor CH340 · associe o instrumento pelo modelo da etiqueta",
+                "protocol": None,
+                "status": "generic_usb_serial",
                 "confidence": "low",
             }
         if "gpm-8213" in text or "gpm8213" in text:

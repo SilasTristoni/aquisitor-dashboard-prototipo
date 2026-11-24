@@ -33,7 +33,7 @@ def run(command, log, env=None):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--gates", type=Path, required=True)
-    parser.add_argument("--revision", choices=["r2", "r4", "r5", "r6"])
+    parser.add_argument("--revision", choices=["r2", "r4", "r5", "r6", "r7"])
     args = parser.parse_args()
     gates = json.loads(args.gates.read_text(encoding="utf-8"))
     required = {
@@ -79,6 +79,7 @@ def main():
     manifest = json.dumps(sources, sort_keys=True, indent=2)
     metadata = {
         "version": version,
+        "revision": args.revision,
         "production_baseline_sha256": digest(
             ROOT / "build/integrated-071/preservation.json"
         ),
@@ -142,6 +143,8 @@ def main():
             raise RuntimeError(
                 f"Required production/engineering module missing: {module}"
             )
+    if args.revision == "r7" and "app.adapters.wh_xl32" not in bundled.toc:
+        raise RuntimeError("WH-XL-32 driver missing")
     staging = work / "dist/ThermoPowerMonitor"
     if not (staging / "_internal/alembic/versions/0015_session_recovery.py").is_file():
         raise RuntimeError("Session recovery migration missing from package")
@@ -157,9 +160,10 @@ def main():
         "r4": "INTEGRATED_R4_071.md",
         "r5": "INTEGRATED_R5_071.md",
         "r6": "INTEGRATED_R6_071.md",
+        "r7": "INTEGRATED_R7_071.md",
     }.get(args.revision, "INTEGRATED_CANDIDATE_071.md")
     shutil.copy2(ROOT / "docs" / readme, staging / "LEIA-ME.md")
-    if args.revision in {"r5", "r6"}:
+    if args.revision in {"r5", "r6", "r7"}:
         shutil.copytree(ROOT / "frontend/dist-portal", staging / "portal-viewer")
         shutil.copy2(
             staging / "portal-viewer/portal.html", staging / "portal-viewer/index.html"
@@ -168,7 +172,11 @@ def main():
         shutil.copy2(ROOT / "docs/INTEGRATED_R2_071.md", staging / "LEIA-ME-R2.md")
         shutil.copy2(ROOT / "docs/CORPORATE_IDENTITY_071.md", staging)
         shutil.copy2(ROOT / "docs/DEMO_INSTANCE_071.md", staging)
-    if args.revision == "r6":
+    if args.revision == "r7":
+        for file in ("docs/WH_XL32_MODBUS.md", "docs/PORTABLE_WINDOWS.md",
+                     "scripts/Iniciar-ThermoPower-R7.bat", "scripts/diagnose-wh-xl32.ps1"):
+            shutil.copy2(ROOT / file, staging)
+    if args.revision in {"r6", "r7"}:
         shutil.copy2(ROOT / "docs/SESSION_RECOVERY_071.md", staging)
         shutil.copy2(ROOT / "docs/INTEGRATED_R5_071.md", staging)
     shutil.copy2(ROOT / "build/user-guide.pdf", staging / "Manual do Usuario.pdf")
