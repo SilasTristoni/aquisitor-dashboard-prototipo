@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager, suppress
 from contextvars import ContextVar
 from typing import TYPE_CHECKING
@@ -52,9 +53,7 @@ def sample_write_session(factory: Callable[[], "Session"]) -> Iterator["Session"
 
 
 async def flush_pending_samples(service: "AcquisitionService") -> None:
-    # Run on the acquisition event loop, never in a thread. The existing _flush
-    # transaction has no suspension points: commit, buffer removal and counters
-    # complete together before another task can flush or change the session.
+    # The service serializes commits and acknowledges buffers on the acquisition loop.
     for device_id, runtime in list(service.runtimes.items()):
         if not runtime.session_id or not runtime.buffer or not retry_due(runtime):
             continue
@@ -80,6 +79,9 @@ async def pending_sample_persistence(service: "AcquisitionService") -> AsyncIter
             await asyncio.sleep(FLUSH_INTERVAL_SECONDS)
             await flush_pending_samples(service)
 
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="thermopower-writer")
+    service.writer_executor = executor
+    service._writer_lock = asyncio.Lock()
     task = asyncio.create_task(run(), name="pending-sample-persistence")
     try:
         yield
@@ -87,4 +89,6 @@ async def pending_sample_persistence(service: "AcquisitionService") -> AsyncIter
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
+        service.writer_executor = None
+        executor.shutdown(wait=True)
         # Normal device shutdown retains its existing final flush policy.

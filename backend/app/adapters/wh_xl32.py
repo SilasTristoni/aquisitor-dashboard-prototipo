@@ -4,6 +4,7 @@ import asyncio
 import logging
 import math
 import struct
+from collections import deque
 from dataclasses import replace
 from datetime import UTC, datetime
 from time import monotonic, sleep
@@ -81,6 +82,12 @@ class WhXl32Adapter(DeviceAdapter):
         self.silence = max(0.002, 3.5 * 11 / (baud_rate or 19200))
         self.connection_state = "disconnected"
         self.recovery_status = {}
+        self.scans = self.complete_scans = self.failed_scans = self.successful_queries = 0
+        self.partial_scans = 0
+        self.timeouts = self.crc_errors = self.reopens = 0
+        self.scan_ms = deque(maxlen=120)
+        self.open_count = self.good_count = 0
+        self.last_scan_metrics = {}
         self.last_queries = []
         self.last = None
         self.errors = 0
@@ -189,32 +196,72 @@ class WhXl32Adapter(DeviceAdapter):
 
     async def sweep(self):
         async with self.lock:
-            raw = bytearray()
-            stride = 5 if self.grouped else 1
-            self.last_queries = []
-            begin = datetime.now(UTC)
-            for first in range(1, 33, stride):
-                channels = min(stride, 33 - first)
-                started = monotonic()
-                count = 20 * (channels - 1) + 2
-                block = await serial_io(self._query, address(first), count)
-                self.last_queries.append(
-                    {
-                        "start": address(first),
-                        "registers": count,
-                        "bytes": len(block) + 5,
-                        "crc_ok": True,
-                        "latency_ms": round(1000 * (monotonic() - started), 2),
-                    }
-                )
-                for i in range(channels):
-                    raw.extend(block[40 * i : 40 * i + 4])
-            reading = self.parse_message(bytes(raw))
-            reading.raw_payload = {
-                "scan_started_at": begin.isoformat(),
-                "strategy": "grouped" if self.grouped else "individual",
-            }
-            return reading
+            self.scans += 1
+            started = monotonic()
+            try:
+                reading = await serial_io(self._sweep_serial)
+            except (ValueError, OSError, RuntimeError) as exc:
+                self.failed_scans += 1
+                self.partial_scans += bool(self.last_queries)
+                self.timeouts += isinstance(exc, TimeoutError)
+                self.crc_errors += "CRC" in str(exc)
+                raise
+            else:
+                self.complete_scans += 1
+                self.scan_ms.append(1000 * (monotonic() - started))
+                self.good_count = reading.channel_quality.count("good")
+                self.open_count = reading.channel_quality.count("open_sensor")
+                return reading
+            finally:
+                self.successful_queries += len(self.last_queries)
+                self.last_scan_metrics = self.scan_metrics()
+
+    def scan_metrics(self):
+        times = sorted(self.scan_ms)
+        return {
+            "scans_started": self.scans,
+            "scans_complete": self.complete_scans,
+            "scans_partial": self.partial_scans,
+            "scans_aborted": self.failed_scans,
+            "successful_queries": self.successful_queries,
+            "timeouts": self.timeouts,
+            "invalid_crc": self.crc_errors,
+            "retries": self.reopens,
+            "open_channels": self.open_count,
+            "valid_channels": self.good_count,
+            "scan_mean_ms": sum(times) / len(times) if times else None,
+            "scan_max_ms": times[-1] if times else None,
+            "scan_p95_ms": times[math.ceil(0.95 * len(times)) - 1] if times else None,
+        }
+
+    def _sweep_serial(self):
+        # Keep the port exclusively owned until all 32 requests finish, including on cancellation.
+        raw = bytearray()
+        stride = 5 if self.grouped else 1
+        self.last_queries = []
+        begin = datetime.now(UTC)
+        for first in range(1, 33, stride):
+            channels = min(stride, 33 - first)
+            started = monotonic()
+            count = 20 * (channels - 1) + 2
+            block = self._query(address(first), count)
+            self.last_queries.append(
+                {
+                    "start": address(first),
+                    "registers": count,
+                    "bytes": len(block) + 5,
+                    "crc_ok": True,
+                    "latency_ms": round(1000 * (monotonic() - started), 2),
+                }
+            )
+            for i in range(channels):
+                raw.extend(block[40 * i : 40 * i + 4])
+        reading = self.parse_message(bytes(raw))
+        reading.raw_payload = {
+            "scan_started_at": begin.isoformat(),
+            "strategy": "grouped" if self.grouped else "individual",
+        }
+        return reading
 
     async def start_reading(self):
         self.running = True
@@ -223,6 +270,7 @@ class WhXl32Adapter(DeviceAdapter):
             started = monotonic()
             try:
                 if not self.transport.is_open:
+                    self.reopens += 1
                     await self.connect()
                 reading = await self.sweep()
             except (ValueError, OSError, RuntimeError) as exc:

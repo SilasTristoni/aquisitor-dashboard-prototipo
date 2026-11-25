@@ -1,7 +1,9 @@
 import asyncio
+import errno
 import io
 import shutil
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 from urllib.parse import quote
@@ -19,7 +21,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import Float, Integer, cast, delete, func, or_, select, update
 from sqlalchemy.orm import Session, selectinload
 from starlette.concurrency import run_in_threadpool
@@ -82,6 +84,7 @@ from app.schemas.contracts import (
     UserCreate,
     UserRead,
 )
+from app.services import report_files
 from app.services.acquisition import acquisition_service
 from app.services.device_policy import (
     AT4532_PENDING_PROTOCOL_STATUS,
@@ -2005,8 +2008,10 @@ def list_reports(db: Db, _: CurrentUser) -> list[Report]:
 
 
 def _period_report_record(
-    db: Session, payload: PeriodReportRequest, user_id: int, report_type: str
+    db: Session, payload: PeriodReportRequest, user: User, report_type: str
 ) -> Report:
+    if payload.destination == "local" and user.role not in {"admin", "operator"}:
+        raise HTTPException(403, "Seu perfil pode baixar relatórios pelo navegador.")
     report = Report(
         session_id=None,
         scope_type="period",
@@ -2016,7 +2021,7 @@ def _period_report_record(
         type=report_type,
         title=payload.title,
         filters_json=payload.model_dump(mode="json"),
-        generated_by=user_id,
+        generated_by=user.id,
         status="generating",
     )
     db.add(report)
@@ -2025,18 +2030,69 @@ def _period_report_record(
     return report
 
 
-def _period_content_disposition(title: str, extension: str) -> str:
-    filename = safe_report_filename(title, extension)
-    return f"attachment; filename=\"{filename}\"; filename*=UTF-8''{quote(filename)}"
+def _report_response(content, payload, extension, media_type, default_title=None):
+    sid = (payload.session_ids or [None])[0]
+    name = report_files.filename(
+        payload.output_name if payload.output_name is not None else default_title or payload.title,
+        extension,
+        sid,
+    )
+    if payload.destination == "local":
+        try:
+            path = report_files.save(content, name)
+        except OSError as exc:
+            if exc.errno in {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}:
+                raise HTTPException(507, "Espaço insuficiente para salvar o relatório.") from exc
+            if exc.errno == errno.ENAMETOOLONG or getattr(exc, "winerror", None) == 206:
+                raise HTTPException(
+                    422, "Caminho muito longo. Reduza o nome ou a pasta de relatórios."
+                ) from exc
+            raise HTTPException(
+                503, "Falha ao salvar. Confira permissões, espaço e conexão do volume."
+            ) from exc
+        return JSONResponse({"filename": path.name, "path": str(path)})
+    fallback = safe_report_filename(name[: -len(extension) - 1], extension)
+    disposition = f"""attachment; filename="{fallback}"; filename*=UTF-8''{quote(name, safe="")}"""
+    return StreamingResponse(
+        io.BytesIO(content), media_type=media_type, headers={"Content-Disposition": disposition}
+    )
 
 
-def _finish_period_report(db: Session, report: Report, builder: callable) -> bytes:
+@router.get("/reports/period/export-name")
+def preview_export_name(
+    user: CurrentUser,
+    name: str = Query(max_length=240),
+    extension: Literal["pdf", "xlsx", "csv", "png", "jpeg"] = "pdf",
+    session_id: int = Query(gt=0),
+) -> dict:
+    return {
+        "filename": report_files.filename(name, extension, session_id),
+        "folder": str(report_files.report_folder()) if user.role in {"admin", "operator"} else None,
+    }
+
+
+def _finish_period_report(
+    db: Session, report: Report, payload: PeriodReportRequest, builder: Callable[[], bytes]
+) -> Response:
     try:
-        content = builder()
+        extension = report.type.removeprefix("summary_")
+        media_type = {
+            "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "csv": "text/csv; charset=utf-8",
+            "pdf": "application/pdf",
+            "png": "image/png",
+            "jpeg": "image/jpeg",
+        }[extension]
+        default_title = (
+            f"{payload.title}-resumo-executivo"
+            if report.type.startswith("summary_")
+            else payload.title
+        )
+        response = _report_response(builder(), payload, extension, media_type, default_title)
         report.status = "completed"
         report.error_message = None
         db.commit()
-        return content
+        return response
     except Exception as exc:
         context = request_context.get() or {}
         context["exception_type"] = type(exc).__name__
@@ -2060,23 +2116,17 @@ def preview_period_report(payload: PeriodReportRequest, db: Db, _: CurrentUser) 
 
 
 @router.post("/reports/period/pdf")
-def download_period_pdf(
-    payload: PeriodReportRequest, db: Db, user: CurrentUser
-) -> StreamingResponse:
-    report = _period_report_record(db, payload, user.id, "pdf")
+def download_period_pdf(payload: PeriodReportRequest, db: Db, user: CurrentUser) -> Response:
+    report = _period_report_record(db, payload, user, "pdf")
     try:
-        content = _finish_period_report(
+        return _finish_period_report(
             db,
             report,
+            payload,
             lambda: render_period_pdf(PeriodReportDataService(db).collect(payload), payload),
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return StreamingResponse(
-        io.BytesIO(content),
-        media_type="application/pdf",
-        headers={"Content-Disposition": _period_content_disposition(payload.title, "pdf")},
-    )
 
 
 def _period_chart_response(
@@ -2084,57 +2134,43 @@ def _period_chart_response(
     db: Session,
     user: User,
     image_type: Literal["png", "jpeg"],
-) -> StreamingResponse:
-    report = _period_report_record(db, payload, user.id, image_type)
+) -> Response:
+    report = _period_report_record(db, payload, user, image_type)
     try:
-        content = _finish_period_report(
+        return _finish_period_report(
             db,
             report,
+            payload,
             lambda: render_period_chart(
                 PeriodReportDataService(db).collect(payload), payload, image_type
             ),
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return StreamingResponse(
-        io.BytesIO(content),
-        media_type=f"image/{image_type}",
-        headers={"Content-Disposition": _period_content_disposition(payload.title, image_type)},
-    )
 
 
 @router.post("/reports/period/chart.png")
-def download_period_chart_png(
-    payload: PeriodReportRequest, db: Db, user: CurrentUser
-) -> StreamingResponse:
+def download_period_chart_png(payload: PeriodReportRequest, db: Db, user: CurrentUser) -> Response:
     return _period_chart_response(payload, db, user, "png")
 
 
 @router.post("/reports/period/chart.jpeg")
-def download_period_chart_jpeg(
-    payload: PeriodReportRequest, db: Db, user: CurrentUser
-) -> StreamingResponse:
+def download_period_chart_jpeg(payload: PeriodReportRequest, db: Db, user: CurrentUser) -> Response:
     return _period_chart_response(payload, db, user, "jpeg")
 
 
 @router.post("/reports/period/xlsx")
-def download_period_xlsx(
-    payload: PeriodReportRequest, db: Db, user: CurrentUser
-) -> StreamingResponse:
-    report = _period_report_record(db, payload, user.id, "xlsx")
+def download_period_xlsx(payload: PeriodReportRequest, db: Db, user: CurrentUser) -> Response:
+    report = _period_report_record(db, payload, user, "xlsx")
     try:
-        content = _finish_period_report(
+        return _finish_period_report(
             db,
             report,
+            payload,
             lambda: render_period_xlsx(PeriodReportDataService(db).collect(payload), payload),
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return StreamingResponse(
-        io.BytesIO(content),
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": _period_content_disposition(payload.title, "xlsx")},
-    )
 
 
 @router.post("/reports/period/csv")
@@ -2143,23 +2179,19 @@ def download_period_csv(
     db: Db,
     user: CurrentUser,
     dataset: Literal["electrical", "thermal", "synchronized"] = "synchronized",
-) -> StreamingResponse:
-    report = _period_report_record(db, payload, user.id, "csv")
+) -> Response:
+    report = _period_report_record(db, payload, user, "csv")
     try:
-        content = _finish_period_report(
+        return _finish_period_report(
             db,
             report,
+            payload,
             lambda: render_period_csv(
                 PeriodReportDataService(db).collect(payload), payload, dataset
             ),
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return StreamingResponse(
-        io.BytesIO(content),
-        media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": _period_content_disposition(payload.title, "csv")},
-    )
 
 
 def _executive_summary_response(
@@ -2167,52 +2199,35 @@ def _executive_summary_response(
     db: Session,
     user: User,
     output_type: Literal["png", "jpeg", "pdf"],
-) -> StreamingResponse:
-    report = _period_report_record(db, payload, user.id, f"summary_{output_type}")
+) -> Response:
+    report = _period_report_record(db, payload, user, f"summary_{output_type}")
     try:
-        content = _finish_period_report(
+        return _finish_period_report(
             db,
             report,
+            payload,
             lambda: render_executive_summary(
                 PeriodReportDataService(db).collect(payload), payload, output_type
             ),
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    media_type = (
-        "image/jpeg"
-        if output_type == "jpeg"
-        else f"{'application' if output_type == 'pdf' else 'image'}/{output_type}"
-    )
-    return StreamingResponse(
-        io.BytesIO(content),
-        media_type=media_type,
-        headers={
-            "Content-Disposition": _period_content_disposition(
-                f"{payload.title}-resumo-executivo", output_type
-            )
-        },
-    )
 
 
 @router.post("/reports/period/executive.png")
-def download_executive_png(
-    payload: PeriodReportRequest, db: Db, user: CurrentUser
-) -> StreamingResponse:
+def download_executive_png(payload: PeriodReportRequest, db: Db, user: CurrentUser) -> Response:
     return _executive_summary_response(payload, db, user, "png")
 
 
 @router.post("/reports/period/executive.jpeg")
-def download_executive_jpeg(
-    payload: PeriodReportRequest, db: Db, user: CurrentUser
-) -> StreamingResponse:
+def download_executive_jpeg(payload: PeriodReportRequest, db: Db, user: CurrentUser) -> Response:
     return _executive_summary_response(payload, db, user, "jpeg")
 
 
 @router.post("/reports/period/executive.pdf")
 def download_executive_pdf(
     payload: PeriodReportRequest, db: Db, user: CurrentUser
-) -> StreamingResponse:
+) -> Response:
     return _executive_summary_response(payload, db, user, "pdf")
 
 

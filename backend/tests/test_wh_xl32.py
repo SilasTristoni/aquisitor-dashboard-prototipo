@@ -83,12 +83,17 @@ def test_serial_sweep(grouped):
             result = await adapter.sweep()
             assert result.temperatures_c == [None] * 24 + [-25] + [10 * c for c in range(26, 33)]
             assert result.power_w is None and result.device_timestamp is None
+            metrics = adapter.last_scan_metrics
+            assert metrics["scans_complete"] == 1 and metrics["valid_channels"] == 8
+            assert metrics["open_channels"] == 24 and metrics["scan_p95_ms"] > 0
             port = adapter.transport.connection
             port.all_open = True
             assert (await adapter.sweep()).channel_quality == ["open_sensor"] * 32
             port.reject = True
             with pytest.raises(ValueError, match="CRC"):
                 await adapter.sweep()
+            assert adapter.last_scan_metrics["invalid_crc"] == 1
+            assert adapter.last_scan_metrics["scans_partial"] == 0
         finally:
             await adapter.disconnect()
         assert not port.is_open

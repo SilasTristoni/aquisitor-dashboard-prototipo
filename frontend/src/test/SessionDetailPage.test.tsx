@@ -33,7 +33,7 @@ test("preserva segundos, exige confirmação da estabilização e exporta soment
   apiMock.mockClear(); downloadMock.mockClear();
   const precise = { ...session, started_at: "2026-09-03T13:00:17.125Z", ended_at: "2026-09-03T13:03:42.250Z" };
   apiMock.mockImplementation((path: string) => Promise.resolve(
-    path === "/sessions/42" ? precise : path === "/reports/period/preview" ? analysis : { items: [] },
+    path.startsWith("/reports/period/export-name?") ? {filename: "Ensaio.xlsx", folder: "reports"} : path === "/sessions/42" ? precise : path === "/reports/period/preview" ? analysis : { items: [] },
   ));
   render(<MemoryRouter initialEntries={["/sessoes/42"]}><Routes><Route path="/sessoes/:id" element={<SessionDetailPage />} /></Routes></MemoryRouter>);
   await screen.findByRole("radio", { name: "Sessão completa" });
@@ -48,6 +48,9 @@ test("preserva segundos, exige confirmação da estabilização e exporta soment
   fireEvent.change(screen.getByLabelText("Início"), { target: { value: "2026-09-03T10:02:12" } });
   await userEvent.click(screen.getByText("Exportar", { exact: true }));
   await userEvent.click(screen.getByRole("button", { name: "XLSX técnico" }));
+  await userEvent.selectOptions(screen.getByLabelText("Destino"), "browser");
+  await waitFor(() => expect(screen.getByRole("button", {name:"Baixar arquivo"})).toBeEnabled());
+  await userEvent.click(screen.getByRole("button", {name:"Baixar arquivo"}));
   expect(downloadMock.mock.calls.at(-1)?.[2]).toMatchObject({ start: analysis.statistics.temperature.stabilization.start, end: precise.ended_at });
   expect(previews()).toHaveLength(2);
 });
@@ -245,18 +248,24 @@ test("exports seguem T25/T29/T32, seleção única, todos e potência independen
   authState.role = "admin";
   apiMock.mockClear(); downloadMock.mockClear();
   const selected = { ...analysis, selected_channels: [25, 29, 32], channel_labels: { "25": "T25 — Saída", "29": "T29 — Carcaça", "32": "T32 — Open" } };
-  apiMock.mockImplementation((path: string) => Promise.resolve(path.startsWith("/sessions/") && !path.includes("shares") && !path.includes("annotations") ? session : path === "/reports/period/preview" ? selected : { items: [] }));
+  apiMock.mockImplementation((path: string) => Promise.resolve(path.startsWith("/reports/period/export-name?") ? {filename: "Ensaio." + new URLSearchParams(path.split("?")[1]).get("extension"), folder:"reports"} : path.startsWith("/sessions/") && !path.includes("shares") && !path.includes("annotations") ? session : path === "/reports/period/preview" ? selected : { items: [] }));
   render(<MemoryRouter initialEntries={["/sessoes/42"]}><Link to="/sessoes/43">Outra sessão</Link><Routes><Route path="/sessoes/:id" element={<SessionDetailPage />} /></Routes></MemoryRouter>);
   await screen.findByRole("button", { name: "T25 — Saída" });
   await userEvent.click(screen.getByRole("button", { name: "T29 — Carcaça" }));
   await userEvent.click(screen.getByRole("button", { name: "T32 — Open" }));
   await userEvent.click(screen.getByText("Exportar", { exact: true }));
   await userEvent.click(screen.getByRole("button", { name: "XLSX técnico" }));
+  await userEvent.selectOptions(screen.getByLabelText("Destino"), "browser");
+  await waitFor(() => expect(screen.getByRole("button", {name:"Baixar arquivo"})).toBeEnabled());
+  await userEvent.click(screen.getByRole("button", {name:"Baixar arquivo"}));
   expect(downloadMock.mock.calls.at(-1)?.[2]).toMatchObject({ channels: [25], include_power: true });
   await userEvent.click(screen.getByLabelText("Incluir potência nos arquivos"));
   await userEvent.selectOptions(screen.getByLabelText("Canais nos arquivos"), "all");
   await userEvent.click(screen.getByText("Exportar", { exact: true }));
   await userEvent.click(screen.getByRole("button", { name: "PDF técnico" }));
+  await userEvent.selectOptions(screen.getByLabelText("Destino"), "browser");
+  await waitFor(() => expect(screen.getByRole("button", {name:"Baixar arquivo"})).toBeEnabled());
+  await userEvent.click(screen.getByRole("button", {name:"Baixar arquivo"}));
   expect(downloadMock.mock.calls.at(-1)?.[2]).toMatchObject({ channels: null, include_power: false, include_electrical_details: false });
   await userEvent.click(screen.getByRole("link", { name: "Outra sessão" }));
   await screen.findByRole("button", { name: "T29 — Carcaça", pressed: true });

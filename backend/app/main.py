@@ -363,5 +363,10 @@ if frontend_directory:
     def serve_frontend(spa_path: str) -> FileResponse:
         candidate = (frontend_directory / spa_path).resolve()
         if candidate.is_file() and frontend_directory.resolve() in candidate.parents:
-            return FileResponse(candidate)
-        return FileResponse(frontend_directory / "index.html")
+            return FileResponse(
+                candidate,
+                headers={"Cache-Control": "no-cache"} if candidate.suffix == ".html" else None,
+            )
+        return FileResponse(
+            frontend_directory / "index.html", headers={"Cache-Control": "no-cache"}
+        )

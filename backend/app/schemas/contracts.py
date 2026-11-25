@@ -240,6 +240,8 @@ class SimulatorConfigInput(BaseModel):
 
 
 class PeriodReportRequest(BaseModel):
+    output_name: str | None = Field(default=None, max_length=240)
+    destination: Literal["browser", "local"] = "browser"
     start: datetime
     end: datetime
     timezone: str = "America/Sao_Paulo"

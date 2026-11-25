@@ -49,7 +49,7 @@ const scenarios = [
   ['imports', '/importar'], ['users', '/usuarios'], ['diagnostics', '/diagnostico'],
   ['executive', '/executivo'], ['setup', '/configuracao-inicial'], ['login', '/login'],
   ['help', '/diagnostico'], ['about', '/diagnostico'],
-  ['export-error', '/sessoes/1'], ['support-event', '/eventos'],
+  ['export-dialog', '/sessoes/1'], ['export-error', '/sessoes/1'], ['support-event', '/eventos'],
 ];
 const results = [];
 const browser = await chromium.launch({ channel: 'msedge', headless: true });
@@ -110,6 +110,7 @@ try {
           } else if (apiPath === '/sessions/1/finish') { active = false; payload = { ...session, status: 'finished' }; }
           else if (apiPath === '/sessions') payload = paginated(scenario === 'recovery' ? [{ ...session, id: 71, name: 'Ensaio sintético de 24 horas', status: 'interrupted', sample_count: 103680, operator: user.name }] : url.searchParams.has('status') && url.searchParams.get('status') !== 'finished' ? (active ? [{ ...session, status: scenario === 'paused' ? 'paused' : 'running', started_at: started }] : []) : [{ ...session, operator: user.name }]);
           else if (apiPath === '/sessions/1') payload = session;
+          else if (apiPath === '/reports/period/export-name') payload = { filename: url.searchParams.get('name') + '.' + url.searchParams.get('extension'), folder: 'D:/Thermo Power/Dados-R7/reports/2026/11' };
           else if (apiPath === '/reports/period/preview') payload = preview;
           else if (apiPath === '/reports/period/executive.pdf' && scenario === 'export-error') {
             await route.fulfill({ status: 500, json: { error: { message: 'Não foi possível gerar o resumo executivo.', correlation_id: 'TP-EXP-A82F31' } } }); return;
@@ -181,9 +182,17 @@ try {
             await page.getByRole('dialog').waitFor();
           }
         }
+        if (scenario === 'export-dialog') {
+          await page.getByText('Exportar', {exact:true}).click();
+          await page.getByRole('button', {name:'XLSX técnico'}).click();
+          await page.getByLabel('Nome do arquivo').fill('Ensaio térmico - Secador 127V');
+          await page.getByText(/Secador 127V.xlsx/).waitFor();
+          assert.ok(await page.getByRole('button', {name:'Salvar arquivo'}).isEnabled());
+        }
         if (scenario === 'export-error') {
           await page.getByText('Exportar', { exact: true }).click();
           await page.getByRole('button', { name: 'Resumo executivo · PDF' }).click();
+          await page.getByRole('button', {name:'Salvar arquivo'}).click();
           await page.getByText('Os dados da sessão permanecem salvos.').waitFor();
           assert.equal(await page.getByRole('button', { name: 'Tentar novamente' }).count(), 1);
           assert.equal(await page.getByRole('button', { name: 'Exportar diagnóstico' }).count(), 1);

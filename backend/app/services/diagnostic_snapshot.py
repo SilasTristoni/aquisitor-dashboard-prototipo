@@ -4,6 +4,7 @@ import asyncio
 from collections import deque
 from datetime import UTC, datetime
 from itertools import islice
+from statistics import median
 from time import monotonic
 
 
@@ -60,6 +61,16 @@ def runtime_snapshot(service, hub=None):
         wire = vars(transport) if transport is not None else {}
         lock = wire.get("_io_lock")
         latest = vars(runtime.latest) if runtime.latest is not None else {}
+        stamps = list(runtime.received_times)
+        intervals = [
+            (b - a).total_seconds() * 1000
+            for a, b in zip(stamps, stamps[1:], strict=False)
+            if b > a
+        ]
+        expected = adapter.get(
+            "expected_interval_seconds",
+            vars(type(runtime.adapter)).get("expected_interval_seconds"),
+        )
         states.append(
             {
                 "device_id": device_id,
@@ -69,6 +80,21 @@ def runtime_snapshot(service, hub=None):
                 "sample_count": runtime.sample_count,
                 "persisted_count": runtime.persisted_count,
                 "buffered_measurements": len(runtime.buffer),
+                "pipeline": {
+                    "last_commit_ms": runtime.persist_ms,
+                    "latest_capture_to_commit_ms": runtime.capture_to_commit_ms,
+                    "last_publish_ms": runtime.publish_ms,
+                    "capture_to_publish_ms": runtime.publish_age_ms,
+                    "last_alert_evaluation_ms": runtime.alert_ms,
+                },
+                "acquisition_diagnostics": bounded(adapter.get("last_scan_metrics")),
+                "expected_interval_ms": expected * 1000
+                if isinstance(expected, int | float)
+                else None,
+                "observed_interval_ms": median(intervals) if intervals else None,
+                "last_reading_age_seconds": (datetime.now(UTC) - stamps[-1]).total_seconds()
+                if stamps
+                else None,
                 "last_error": bounded(runtime.last_error),
                 "storage": bounded(runtime.storage_fault),
                 "storage_interruptions": runtime.storage_interruptions,
@@ -114,6 +140,7 @@ def runtime_snapshot(service, hub=None):
         "transactions": transactions,
         "boundaries": boundaries,
         "last_connection_results": bounded(service.last_connection_results),
+        "websocket_drops": vars(hub).get("dropped") if hub else None,
         "websocket_queue_sizes": [q.qsize() for q in islice(hub.clients.values(), 64)]
         if hub
         else [],

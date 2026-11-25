@@ -8,6 +8,7 @@ import { EventMarkerLabel, groupChartEvents } from "../components/ResultEvents";
 import { SessionSharing } from "../components/SessionSharing";
 import { useAuth } from "../auth";
 import { SessionAnnotations } from "../components/SessionAnnotations";
+import { SessionExportDialog, type ExportChoice, type SessionExportFormat } from "../components/SessionExportDialog";
 import { ExportMenu } from "../components/ExportMenu";
 import { QualityDetails } from "../components/QualityDetails";
 import { SeriesControls, MeasurementTooltip } from "../components/SeriesControls";
@@ -203,18 +204,28 @@ function SessionDetailContent() {
 
   const [retryExport, setRetryExport] = useState<(() => void) | undefined>();
 
-  async function exportFile(
-    kind: "pdf" | "xlsx" | "png" | "csv" | "executive.png" | "executive.pdf",
-  ) {
-    setRetryExport(() => () => { void exportFile(kind); });
-    setBusy("Preparando arquivo…"); setError("");
+  const [exportFormat, setExportFormat] = useState<SessionExportFormat | null>(null);
+  const [exportResult, setExportResult] = useState("");
+  async function exportFile(choice: ExportChoice) {
+    const kind = choice.format;
+    setRetryExport(() => () => setExportFormat(kind));
+    setBusy("Preparando arquivo…"); setError(""); setExportResult("");
     try {
-      const endpoint = kind === "png" ? "/reports/period/chart.png" : `/reports/period/${kind}`;
-      const extension = kind.split(".").at(-1) ?? kind;
-      await downloadWithBody(endpoint, `sessao-${id}.${extension}`, { ...reportPayload(), channels: exportChannels === "selected" ? selectedChannels : null, include_power: includePower, include_electrical_details: includePower });
+      const suffix = ["png", "jpeg"].includes(kind) ? `chart.${kind}` : kind;
+      const endpoint = `/reports/period/${suffix}`;
+      const body = { ...reportPayload(), channels: exportChannels === "selected" ? selectedChannels : null,
+        include_power: includePower, include_electrical_details: includePower,
+        output_name: choice.name, destination: choice.destination };
+      if (choice.destination === "local") {
+        const saved = await api<{path: string}>(endpoint, {method:"POST", body: JSON.stringify(body)});
+        setExportResult(`Arquivo salvo em ${saved.path}`);
+      } else {
+        await downloadWithBody(endpoint, choice.filename, body);
+        setExportResult(`Download solicitado: ${choice.filename}`);
+      }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Falha ao gerar o arquivo");
-    } finally { setBusy(""); }
+    } finally { setBusy(""); setExportFormat(null); }
   }
 
   async function saveIdentification() {
@@ -293,14 +304,17 @@ function SessionDetailContent() {
         <Link className="button ghost" to="/comparacao">Comparar</Link>
         {canOperate && <button className="button secondary" aria-expanded={editing} onClick={() => { setEditing(!editing); if (!editing) window.setTimeout(() => document.getElementById("session-identification")?.scrollIntoView({ behavior: "smooth" }), 0); }}>Editar informações</button>}
         <ExportMenu disabled={Boolean(busy)} items={[
-          { label: "PDF técnico", action: () => void exportFile("pdf") },
-          { label: "Resumo executivo · PDF", action: () => void exportFile("executive.pdf") },
-          { label: "Resumo executivo · PNG", action: () => void exportFile("executive.png") },
-          { label: "XLSX técnico", action: () => void exportFile("xlsx") },
-          { label: "CSV", action: () => void exportFile("csv") },
-          { label: "Imagem do gráfico", action: () => void exportFile("png") },
+          { label: "PDF técnico", action: () => setExportFormat("pdf") },
+          { label: "Resumo executivo · PDF", action: () => setExportFormat("executive.pdf") },
+          { label: "Resumo executivo · PNG", action: () => setExportFormat("executive.png") },
+          { label: "XLSX técnico", action: () => setExportFormat("xlsx") },
+          { label: "CSV", action: () => setExportFormat("csv") },
+          { label: "Imagem do gráfico", action: () => setExportFormat("png") },
         ]} />
       </>} />
+    {exportFormat && <SessionExportDialog sessionId={Number(id)} title={session.name} initial={exportFormat}
+      busy={Boolean(busy)} canSave={canOperate} close={() => setExportFormat(null)} submit={exportFile} />}
+    {exportResult && <p role="status" style={{overflowWrap:"anywhere"}}>{exportResult}</p>}
     {error && <ErrorNotice message={error} retry={retryExport} sessionId={Number(id)} />}
     {busy && <Spinner label={busy} />}
     <div className="action-bar">
@@ -342,7 +356,7 @@ function SessionDetailContent() {
       <Metric label="Potência média" value={number(electrical.active_power_w?.mean, " W", 2)} hint={`P95 ${number(electrical.active_power_w?.p95, " W", 2)}`} help="P95 indica que 95% das leituras ficaram abaixo desse valor." tone="primary" />
     </div></details>
 
-    <div id="analysis-chart"><Panel title="Temperatura + potência" kicker={timeAxisMode === "synchronized" ? "LINHA DO TEMPO COMUM · DOIS EIXOS" : "HORÁRIO REAL · DOIS EIXOS"} actions={<div className="chart-actions"><div className="axis-mode-toggle" aria-label="Modo do eixo de tempo"><button className={timeAxisMode === "synchronized" ? "active" : ""} onClick={() => setTimeAxisMode("synchronized")}>Início da sessão</button><button className={timeAxisMode === "real" ? "active" : ""} onClick={() => setTimeAxisMode("real")}>Horário real</button></div><label><input type="checkbox" checked={showOpen} disabled={Boolean(busy)} onChange={(event) => void updateOpenChannels(event.target.checked)} /> Mostrar canais Open</label><button className="button small ghost" disabled={Boolean(busy)} onClick={() => void exportFile("png")}><FileImage /> Exportar gráfico</button></div>}>
+    <div id="analysis-chart"><Panel title="Temperatura + potência" kicker={timeAxisMode === "synchronized" ? "LINHA DO TEMPO COMUM · DOIS EIXOS" : "HORÁRIO REAL · DOIS EIXOS"} actions={<div className="chart-actions"><div className="axis-mode-toggle" aria-label="Modo do eixo de tempo"><button className={timeAxisMode === "synchronized" ? "active" : ""} onClick={() => setTimeAxisMode("synchronized")}>Início da sessão</button><button className={timeAxisMode === "real" ? "active" : ""} onClick={() => setTimeAxisMode("real")}>Horário real</button></div><label><input type="checkbox" checked={showOpen} disabled={Boolean(busy)} onChange={(event) => void updateOpenChannels(event.target.checked)} /> Mostrar canais Open</label><button className="button small ghost" disabled={Boolean(busy)} onClick={() => setExportFormat("png")}><FileImage /> Exportar gráfico</button></div>}>
       <SeriesControls series={chartSeries} hidden={hiddenSeries} onChange={setHiddenSeries} />
       {!series.length ? <Empty title="Nenhuma leitura disponível neste período" text="Ajuste o período ou confirme se as duas fontes registraram dados." /> : <><div className="chart-container tall executive-chart"><ResponsiveContainer width="100%" height="100%"><ComposedChart data={series} onClick={selectChartPoint}><CartesianGrid strokeDasharray="3 3" vertical={false} /><XAxis dataKey="axisValue" type="number" domain={availabilityDomain(series, overlays)} minTickGap={35} tickFormatter={(value) => formatTimeAxis(Number(value), timeAxisMode)} /><YAxis includeHidden tickFormatter={formatMeasureAxis} domain={paddedDomain} yAxisId="temperature" unit=" °C" width={64} /><YAxis includeHidden tickFormatter={formatMeasureAxis} domain={paddedDomain} yAxisId="power" orientation="right" unit=" W" width={64} /><Tooltip cursor={{ stroke: "#64748b", strokeDasharray: "4 4" }} content={<MeasurementTooltip rows={series} series={chartSeries.filter((item) => !hiddenSeries.includes(item.key))} formatTime={(value) => formatTimeAxis(value, timeAxisMode)} />} /><Line data={chartSeriesRows(powerRows, "active_power_w")} yAxisId="power" type="linear" hide={hiddenSeries.includes("active_power_w")} dataKey="active_power_w" name="Potência ativa" stroke={POWER_COLOR} strokeWidth={2.7} dot={{ r: 1.5, strokeWidth: 0, fill: POWER_COLOR }} connectNulls={false} isAnimationActive={false} />{channels.map((channel) => <Line data={chartSeriesRows(series, `channel_${channel}`)} key={channel} yAxisId="temperature" type="linear" hide={hiddenSeries.includes(`channel_${channel}`)} dataKey={`channel_${channel}`} name={analysis.channel_labels?.[String(channel)] ?? `T${channel}`} stroke={CHANNEL_COLORS[(channel - 1) % CHANNEL_COLORS.length]} dot={{ r: 1.5, strokeWidth: 0, fill: CHANNEL_COLORS[(channel - 1) % CHANNEL_COLORS.length] }} connectNulls={false} isAnimationActive={false} />)}{periodMode === "custom" && <Brush dataKey="axisValue" height={34} travellerWidth={12} stroke="var(--primary)" fill="var(--surface-soft)" tickFormatter={(value) => formatTimeAxis(Number(value), timeAxisMode)} onChange={updateFromBrush} />}{periodMode === "custom" && start && end && <ReferenceArea yAxisId="temperature" x1={selectionTime(start)} x2={selectionTime(end)} fill="var(--primary)" fillOpacity={0.16} stroke="var(--primary)" strokeOpacity={0.5} />}{eventGroups.map((group, index) => <ReferenceLine key={index} yAxisId="temperature" x={group.x} stroke="var(--muted)" strokeOpacity={0.6} strokeDasharray="3 5" label={<EventMarkerLabel events={group.events} index={index} />} />)}<PeakMarkers rows={series} powerKey="active_power_w" channels={selectedChannels.map((channel) => `channel_${channel}`)} /><ReadingGapMarkers gaps={analysis?.series?.[0]?.gaps ?? []} axisTime={axisTime} /><AvailabilityOverlay segments={overlays} hidden={hiddenSeries.includes("active_power_w")} /></ComposedChart></ResponsiveContainer></div><AvailabilityDetails intervals={availability} /><ReadingGapDetails gaps={analysis?.series?.[0]?.gaps ?? []} /></>}
       {periodMode === "custom" && <div className="selection-toolbar"><div className="form-grid"><label className="field"><span>Início</span><input type="datetime-local" step="0.001" value={start} onChange={(event) => setStart(event.target.value)} /></label><label className="field"><span>Fim</span><input type="datetime-local" step="0.001" value={end} onChange={(event) => setEnd(event.target.value)} /></label></div><div className="action-bar"><span className="grow" role="status">{selectionAnchor !== null ? "Início marcado. Escolha o fim no gráfico." : selectionDuration > 0 ? `Trecho selecionado · ${formatDuration(selectionDuration)}` : "Selecione um início anterior ao fim."}{draftChanged && " · Ainda não aplicado"}</span><button className="button primary" disabled={Boolean(busy) || !(selectionDuration > 0)} onClick={() => void refreshAnalysis()}>Aplicar período</button><button className="button ghost" onClick={cancelSelection}>Cancelar seleção</button>{canOperate && !draftChanged && <button className="button secondary" onClick={() => { setOfficialEditor(true); document.querySelector(".analysis-window-panel")?.scrollIntoView({ behavior: "smooth" }); }}>Salvar trecho como oficial</button>}</div></div>}

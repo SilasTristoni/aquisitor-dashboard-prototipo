@@ -122,6 +122,8 @@ def test_fresh_pair_to_database_api_websocket_and_reports(client, auth_headers, 
         assert len({(r["device_id"], r["received_timestamp"]) for r in messages}) == 2 * count
         for device_id in [power_id, thermal_id]:
             rows = [r for r in messages if r["device_id"] == device_id]
+            stamps = [row["received_timestamp"] for row in rows]
+            assert stamps == sorted(stamps)
             assert len(rows) == count
             assert 0 <= (datetime.fromisoformat(rows[0]["timestamp"]) - origin).total_seconds() < 1
         assert (

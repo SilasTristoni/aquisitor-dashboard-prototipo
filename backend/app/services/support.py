@@ -131,6 +131,9 @@ def support_snapshot(
         "last_error",
         "last_message_at",
         "acquisition_diagnostics",
+        "pipeline",
+        "last_reading_age_seconds",
+        "recovery",
         "paused",
         "port",
     }

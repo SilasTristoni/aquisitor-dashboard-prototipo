@@ -103,43 +103,46 @@ async def validate(hours, output):
         )
     started = time.monotonic()
     max_buffer = 0
-    for second in range(hours * 3600):
-        stamp = origin + timedelta(seconds=second)
-        power = 150 + 50 * math.sin(second / 15)
-        service.runtimes[ids[0]].buffer.append(
-            DeviceReading(
-                timestamp=stamp,
-                received_timestamp=stamp,
-                power_w=power,
-                raw_power=power,
-                raw_power_unit="W",
-                temperatures_c=[],
-            )
-        )
-        if second % 5 == 0:
-            service.runtimes[ids[1]].buffer.append(
+    from app.services.pending_persistence import pending_sample_persistence
+
+    async with pending_sample_persistence(service):
+        for second in range(hours * 3600):
+            stamp = origin + timedelta(seconds=second)
+            power = 150 + 50 * math.sin(second / 15)
+            service.runtimes[ids[0]].buffer.append(
                 DeviceReading(
                     timestamp=stamp,
                     received_timestamp=stamp,
-                    power_w=None,
-                    raw_power=None,
+                    power_w=power,
+                    raw_power=power,
                     raw_power_unit="W",
-                    temperatures_c=[
-                        None
-                        if channel == 31
-                        else 25 + channel + 8 * math.sin(second / 23)
-                        for channel in range(32)
-                    ],
+                    temperatures_c=[],
                 )
             )
-        # Accelerated time: bounded bursts through the unmodified commit method.
-        if second % 100 == 99:
-            max_buffer = max(
-                max_buffer, sum(len(r.buffer) for r in service.runtimes.values())
-            )
-            for device_id, runtime in service.runtimes.items():
-                await service._flush(device_id, runtime)
-            await asyncio.sleep(0.001)
+            if second % 5 == 0:
+                service.runtimes[ids[1]].buffer.append(
+                    DeviceReading(
+                        timestamp=stamp,
+                        received_timestamp=stamp,
+                        power_w=None,
+                        raw_power=None,
+                        raw_power_unit="W",
+                        temperatures_c=[
+                            None
+                            if channel == 31
+                            else 25 + channel + 8 * math.sin(second / 23)
+                            for channel in range(32)
+                        ],
+                    )
+                )
+            # Accelerated time: bounded bursts through the unmodified commit method.
+            if second % 100 == 99:
+                max_buffer = max(
+                    max_buffer, sum(len(r.buffer) for r in service.runtimes.values())
+                )
+                for device_id, runtime in service.runtimes.items():
+                    await service._flush(device_id, runtime)
+                await asyncio.sleep(0.001)
     stage("persist_actual_writer", started)
     assert all(not r.buffer for r in service.runtimes.values())
     metrics["max_buffered_samples"] = max_buffer

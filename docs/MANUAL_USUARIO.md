@@ -167,3 +167,14 @@ de journal. Use uma única instância de aquisição por banco.
 ## 33. WH-XL-32 e inicialização pelo pendrive (R7)
 
 Configure SETUP → Mode → Modbus, °C, 19200 baud, 8-N-1 e endereço 1, ou informe os valores configurados no painel. Feche Instrument V1.8.7. Em Equipamentos, crie um cadastro WH-XL-32 e associe a COM. Use Testar em etapas e selecione a fonte em Tempo real. Canais possivelmente OPEN aparecem sem temperatura. O pacote inclui WH_XL32_MODBUS.md com diagnóstico e PORTABLE_WINDOWS.md com atualização, backup e rollback. Abra Iniciar-ThermoPower-R7.bat após preparar Dados-R7 conforme o guia.
+
+
+## 34. Exportação e inicialização no R7 Hotfix1
+
+Em Sessões, abra o ensaio, selecione os canais e a potência e aplique o período desejado. Abra **Exportar**, escolha o formato e confira o nome do arquivo. Ele começa com o título do ensaio e pode ser editado para esta exportação. A prévia mostra o nome normalizado e o destino.
+
+- **Salvar no ThermoPower** está disponível para administradores e operadores. A aplicação grava no diretório de relatórios configurado, em subpastas por ano e mês da exportação. No pendrive, o caminho usual é `Dados-R7\reports\AAAA\MM`. O sistema confirma o caminho após a gravação. Se o nome já existir, acrescenta (2), (3) e assim por diante.
+- **Baixar pelo navegador** usa as preferências de download do navegador. Copie ou compartilhe o arquivo conforme as permissões aplicáveis. Os formatos disponíveis incluem PDF, XLSX, CSV, PNG e JPEG.
+- Em caso de falta de espaço ou permissão, corrija o destino e repita a exportação. O título e os dados do ensaio continuam no histórico.
+
+Na pasta extraída, clique com o botão direito em **Criar-Atalho-ThermoPower.ps1** e escolha **Executar com o PowerShell**. Também é possível abrir o PowerShell nessa pasta e executar `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Criar-Atalho-ThermoPower.ps1`. O atalho **ThermoPower Monitor** na área de trabalho do usuário inicia o BAT do pacote com seu diretório correto. Se faltar o volume, o Windows mostra um aviso. Ao mudar a letra do pendrive ou a pasta da aplicação, execute novamente o script a partir do novo local.

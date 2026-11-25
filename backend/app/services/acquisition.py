@@ -4,6 +4,7 @@ import statistics
 from collections import deque
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from math import isfinite
@@ -72,6 +73,11 @@ class DeviceRuntime:
     session_id: int | None = None
     paused: bool = False
     buffer: list[DeviceReading] = field(default_factory=list)
+    capture_to_commit_ms: float | None = None
+    alert_ms: float | None = None
+    persist_ms: float | None = None
+    publish_ms: float | None = None
+    publish_age_ms: float | None = None
     last_flush: float = field(default_factory=monotonic)
     last_alerts: dict[tuple[int, int | None], float] = field(default_factory=dict)
     latest: DeviceReading | None = None
@@ -79,6 +85,7 @@ class DeviceRuntime:
     last_error: str | None = None
     storage_fault: dict | None = None
     storage_interruptions: int = 0
+    initial_publication: asyncio.Event | None = None
     pending_start: list[DeviceReading] | None = None
     persisted_count: int = 0
     observed_readings: deque[DeviceReading] = field(default_factory=lambda: deque(maxlen=128))
@@ -87,6 +94,8 @@ class DeviceRuntime:
 
 class AcquisitionService:
     def __init__(self) -> None:
+        self.writer_executor = None
+        self._writer_lock = asyncio.Lock()
         self.runtimes: dict[int, DeviceRuntime] = {}
         self.last_connection_results: dict[int, dict] = {}
         self._device_locks: dict[int, asyncio.Lock] = {}
@@ -244,6 +253,7 @@ class AcquisitionService:
             readings = [
                 r for r in runtime.pending_start or [] if utc(r.received_timestamp) >= origin
             ]
+            runtime.initial_publication = asyncio.Event()
             runtime.session_id = session_id
             runtime.paused = False
             runtime.persisted_count = 0
@@ -251,10 +261,16 @@ class AcquisitionService:
             runtime.pending_start = None
             self._preparations.pop(device_id, None)
             captured.append((device_id, runtime, readings))
-        for device_id, runtime, readings in captured:
-            await self._flush(device_id, runtime)
-            for reading in readings:
-                await self._publish_reading(device_id, runtime, reading)
+        try:
+            for device_id, runtime, readings in captured:
+                await self._flush(device_id, runtime)
+                for reading in readings:
+                    await self._publish_reading(device_id, runtime, reading)
+                runtime.initial_publication.set()
+        finally:
+            for _, runtime, _ in captured:
+                runtime.initial_publication.set()
+                runtime.initial_publication = None
         return await self._run_source_actions(
             electrical_device_id=device_ids[0],
             thermal_device_id=device_ids[1],
@@ -267,6 +283,7 @@ class AcquisitionService:
         runtime: DeviceRuntime,
         reading: DeviceReading,
     ) -> None:
+        started = monotonic()
         payload = reading.model_dump(mode="json")
         payload.update(
             {
@@ -278,6 +295,9 @@ class AcquisitionService:
             }
         )
         await websocket_hub.publish("measurement.created", payload)
+        runtime.publish_ms = 1000 * (monotonic() - started)
+        age = datetime.now(UTC) - utc(reading.received_timestamp)
+        runtime.publish_age_ms = age.total_seconds() * 1000
         if isinstance(runtime.adapter, At4532Adapter):
             runtime.adapter.record_published(reading, runtime.session_id)
 
@@ -927,7 +947,21 @@ class AcquisitionService:
             "device_name": runtime.device_name,
             "observed_interval_ms": observed,
             "cadence_degraded": len(intervals) >= 4 and observed > expected * 1.5,
-            "acquisition_diagnostics": metrics.snapshot(monotonic()) if metrics else None,
+            "pipeline": {
+                "last_commit_ms": runtime.persist_ms,
+                "last_publish_ms": runtime.publish_ms,
+                "capture_to_publish_ms": runtime.publish_age_ms,
+                "latest_capture_to_commit_ms": runtime.capture_to_commit_ms,
+                "last_alert_evaluation_ms": runtime.alert_ms,
+                **websocket_hub.queue_metrics(),
+            },
+            "acquisition_diagnostics": (
+                metrics.snapshot(monotonic())
+                if metrics
+                else runtime.adapter.scan_metrics()
+                if hasattr(runtime.adapter, "scan_metrics")
+                else None
+            ),
             "persistent_failure": bool(metrics and metrics.consecutive_reconnect_failures >= 3),
             "protocol": runtime.protocol,
             "source_role": runtime.source_role,
@@ -945,7 +979,8 @@ class AcquisitionService:
             "channel_count": len(runtime.latest.temperatures_c) if runtime.latest else 0,
             "latest_reading": latest,
             "last_error": (
-                runtime.storage_fault["message"] if runtime.storage_fault
+                runtime.storage_fault["message"]
+                if runtime.storage_fault
                 else runtime.last_error or (recovery or {}).get("message")
             ),
             "storage": runtime.storage_fault,
@@ -1102,7 +1137,9 @@ class AcquisitionService:
                     try:
                         if not runtime.storage_fault:
                             with bounded_pending_writes():
+                                alert_start = monotonic()
                                 await self._evaluate_alerts(device_id, runtime, reading)
+                                runtime.alert_ms = (monotonic() - alert_start) * 1000
                                 if (
                                     len(runtime.buffer) >= settings.measurement_batch_size
                                     or monotonic() - runtime.last_flush >= 2
@@ -1117,6 +1154,9 @@ class AcquisitionService:
                     while runtime.storage_fault:
                         await asyncio.sleep(0.1)
                 if runtime.pending_start is None:
+                    # A live reading may arrive while the first batch is committing in the worker.
+                    if runtime.initial_publication is not None:
+                        await runtime.initial_publication.wait()
                     await self._publish_reading(device_id, runtime, reading)
         except asyncio.CancelledError:
             raise
@@ -1174,12 +1214,51 @@ class AcquisitionService:
             raise
 
     async def _commit_samples(self, device_id: int, runtime: DeviceRuntime) -> None:
-        if not runtime.buffer or not runtime.session_id:
-            runtime.buffer.clear()
+        async with self._writer_lock:
+            if not runtime.buffer or not runtime.session_id:
+                runtime.last_flush = monotonic()
+                return
+            readings = runtime.buffer[:]
+            started = monotonic()
+            # A cancelled producer must acknowledge a successful commit before final flush.
+            args = (
+                device_id,
+                runtime.session_id,
+                readings,
+                runtime.persisted_count,
+                runtime.storage_fault,
+            )
+            cancelled = False
+            if self.writer_executor is None:
+                self._write_batch(*args)
+            else:
+                worker = asyncio.get_running_loop().run_in_executor(
+                    self.writer_executor,
+                    copy_context().run,
+                    self._write_batch,
+                    *args,
+                )
+                try:
+                    await asyncio.shield(worker)
+                except asyncio.CancelledError:
+                    cancelled = True
+                    await worker
+            runtime.persist_ms = (monotonic() - started) * 1000
+            runtime.capture_to_commit_ms = (
+                datetime.now(UTC) - utc(readings[-1].received_timestamp)
+            ).total_seconds() * 1000
+            del runtime.buffer[: len(readings)]
+            runtime.persisted_count += len(readings)
             runtime.last_flush = monotonic()
-            return
-        readings = runtime.buffer[:]
-        session_id = runtime.session_id
+            if runtime.storage_fault:
+                runtime.storage_interruptions += 1
+                runtime.storage_fault = None
+
+            if cancelled:
+                raise asyncio.CancelledError
+
+    @staticmethod
+    def _write_batch(device_id, session_id, readings, persisted_count, storage_fault):
         with sample_write_session(SessionLocal) as db:
             role = (
                 db.scalar(
@@ -1196,7 +1275,7 @@ class AcquisitionService:
                     select(ChannelConfiguration).where(ChannelConfiguration.device_id == device_id)
                 )
             }
-            for sequence, reading in enumerate(readings, runtime.persisted_count + 1):
+            for sequence, reading in enumerate(readings, persisted_count + 1):
                 if role in {"combined", "electrical"}:
                     db.add(
                         ElectricalSample(
@@ -1282,21 +1361,15 @@ class AcquisitionService:
                         for index, corrected in corrected_values
                     ]
                     db.add(measurement)
-            if runtime.storage_fault:
+            if storage_fault:
                 db.add(SystemEvent(
                     device_id=device_id, session_id=session_id, level="warning",
                     category="storage_recovered",
                     message="Gravação recuperada após interrupção; verificar lacuna do ensaio",
-                    details={**runtime.storage_fault,
+                    details={**storage_fault,
                              "recovered_at": datetime.now(UTC).isoformat()},
                 ))
             db.commit()
-        del runtime.buffer[: len(readings)]
-        runtime.persisted_count += len(readings)
-        runtime.last_flush = monotonic()
-        if runtime.storage_fault:
-            runtime.storage_interruptions += 1
-            runtime.storage_fault = None
 
     async def _evaluate_alerts(
         self, device_id: int, runtime: DeviceRuntime, reading: DeviceReading
