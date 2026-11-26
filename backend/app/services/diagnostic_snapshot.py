@@ -82,12 +82,21 @@ def runtime_snapshot(service, hub=None):
                 "buffered_measurements": len(runtime.buffer),
                 "pipeline": {
                     "last_commit_ms": runtime.persist_ms,
+                    "last_writer_wait_ms": runtime.writer_wait_ms,
+                    "last_commit_at": runtime.last_commit_at.isoformat()
+                    if runtime.last_commit_at
+                    else None,
+                    "last_publish_at": runtime.last_publish_at.isoformat()
+                    if runtime.last_publish_at
+                    else None,
                     "latest_capture_to_commit_ms": runtime.capture_to_commit_ms,
                     "last_publish_ms": runtime.publish_ms,
                     "capture_to_publish_ms": runtime.publish_age_ms,
                     "last_alert_evaluation_ms": runtime.alert_ms,
                 },
-                "acquisition_diagnostics": bounded(adapter.get("last_scan_metrics")),
+                "acquisition_diagnostics": bounded(
+                    adapter.get("last_scan_metrics") or adapter.get("cycle_timing")
+                ),
                 "expected_interval_ms": expected * 1000
                 if isinstance(expected, int | float)
                 else None,

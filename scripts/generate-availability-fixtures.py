@@ -1,6 +1,7 @@
 """Reproducible r5 evidence: real observer persistence, synthetic sources only."""
 # ruff: noqa: E402
 
+import argparse
 import importlib.util
 import json
 import os
@@ -36,7 +37,9 @@ from app.services.period_workbook import render_period_csv, render_period_xlsx  
 
 
 def main():
-    output = ROOT / "build/integrated-r5/fixtures"
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output", type=Path, default=ROOT / "build/integrated-r5/fixtures")
+    output = parser.parse_args().output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     spec = importlib.util.spec_from_file_location(
         "synthetic_base", ROOT / "scripts/generate-client-preview-fixtures.py"
@@ -136,6 +139,7 @@ def main():
     )
     for name, content in {
         "historical.png": render_period_chart(data, request, "png"),
+        "historical.jpeg": render_period_chart(data, request, "jpeg"),
         "historical.pdf": render_period_pdf(data, request),
         "executive.png": render_executive_summary(data, request),
         "executive.pdf": render_executive_summary(data, request, "pdf"),

@@ -75,7 +75,6 @@ async def test_full_backpressures_reader_preserves_buffer_and_recovers(client, m
         return db
 
     monkeypatch.setattr("app.services.acquisition.SessionLocal", session)
-    monkeypatch.setattr(service, "_evaluate_alerts", AsyncMock())
     runtime.task = asyncio.create_task(service._read_loop(device_id, runtime))
     try:
         await asyncio.sleep(0.05)

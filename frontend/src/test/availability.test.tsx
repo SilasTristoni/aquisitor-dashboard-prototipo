@@ -1,38 +1,41 @@
-import { render } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { Line, LineChart, XAxis, YAxis } from "recharts";
-import { AvailabilityOverlay } from "../components/AvailabilityOverlay";
-import { availabilityAxis, availabilitySegments, availabilityBreaks, availabilityDomain, type AvailabilityInterval } from "../utils/availability";
+import { ReadingGapMarkers } from "../components/ReadingGapMarkers";
+import { availabilityAxis, availabilityDomain, type AvailabilityInterval } from "../utils/availability";
+import { chartSeriesRows } from "../utils/chartPresentation";
 
 const at = (second: number) => new Date(Date.UTC(2026, 9, 27, 12) + second * 1000).toISOString();
 const intervals: AvailabilityInterval[] = [10, 40].map(start => ({ start: at(start), end: at(start + 10), confirmed_until: at(start + 10), end_reason: "reading_resumed", source: "electrical", evidence: "backend_observed_v1" }));
 
-test("two confirmed outages render separate zero overlays and reconnect to real samples", () => {
+test("two confirmed outages connect the real points and disclose the loss only on interaction", () => {
   const rows = [0, 5, 9, 20, 39, 50, 60].map(time => ({ axisValue: time, power: time === 5 ? 0 : 100 + time, t1: 25 + time }));
-  const original = structuredClone(rows);
-  const axis = availabilityAxis("synchronized", at(0));
-  const segments = availabilitySegments(intervals, rows, "power", axis);
-  expect(segments[0].points).toEqual([{ x: 9, y: 109 }, { x: 10, y: 0 }, { x: 20, y: 0 }, { x: 20, y: 120 }]);
-  const chart = availabilityBreaks(rows, intervals, "power", axis);
-  const { container } = render(<LineChart width={800} height={350} data={chart}>
-    <XAxis dataKey="axisValue" type="number" domain={availabilityDomain(rows, segments)} /><YAxis yAxisId="power" />
-    <Line dataKey="power" yAxisId="power" connectNulls={false} isAnimationActive={false} />
-    <AvailabilityOverlay segments={segments} />
+  const snapshot = structuredClone(rows);
+  const gaps = intervals.map(item => ({ source: item.source, after: item.start, before: item.confirmed_until }));
+  const { container } = render(<LineChart width={800} height={350} data={rows}>
+    <XAxis dataKey="axisValue" type="number" domain={availabilityDomain(rows)} /><YAxis yAxisId="power" />
+    <Line dataKey="power" yAxisId="power" isAnimationActive={false} />
+    <ReadingGapMarkers gaps={gaps} intervals={intervals} axisTime={availabilityAxis("synchronized", at(0))} />
   </LineChart>);
-  expect(container.querySelectorAll(".availability-reference").length).toBe(6);
-  expect(rows).toEqual(original);
-  expect(chart.filter(row => row.power === 0)).toHaveLength(1);
-  expect(chart.filter(row => row.power === null)).toHaveLength(2);
-  expect(segments[1].points.at(-1)).toEqual({ x: 50, y: 150 });
+  const path = container.querySelector("path.recharts-line-curve")!.getAttribute("d")!;
+  expect(path.match(/M/g)).toHaveLength(1);
+  expect(path.match(/L/g)).toHaveLength(6);
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  const hits = container.querySelectorAll(".gap-hit");
+  expect(hits).toHaveLength(2);
+  for (const hit of hits) {
+    fireEvent.pointerMove(hit, { clientX: 100, clientY: 100 });
+    expect(screen.getByRole("tooltip")).toHaveTextContent("desconexão confirmada");
+    fireEvent.pointerLeave(hit);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  }
+  expect(rows).toEqual(snapshot);
+  expect(rows.filter(row => row.power === 0)).toHaveLength(1);
 });
 
-test("old sessions, pauses and unknown intervals cannot create recovery or temperature zeros", () => {
-  const axis = availabilityAxis("real", "");
-  expect(availabilitySegments([], [], "active_power_w", axis)).toEqual([]);
-  const rows = [{ axisValue: Date.parse(at(9)), power: 10, t1: null }, { axisValue: Date.parse(at(20)), power: 20, t1: 45 }];
-  const paused = [{ ...intervals[0], end_reason: "paused" }];
-  const segments = availabilitySegments(paused, rows, "power", axis);
-  expect(segments[0].points).toHaveLength(3);
-  expect(rows[0].t1).toBeNull();
-  const clipped = availabilitySegments(intervals, rows, "power", axis, Date.parse(at(12)), Date.parse(at(18)));
-  expect(clipped[0].points).toEqual([{ x: Date.parse(at(12)), y: 0 }, { x: Date.parse(at(18)), y: 0 }]);
+test("unknown intervals and open sensors cannot create points before, between or after readings", () => {
+  const rows = [{ axisValue: 9, power: 10, t1: null }, { axisValue: 20, power: 0, t1: 45 }];
+  expect(availabilityDomain(rows)).toEqual([9,20]);
+  expect(chartSeriesRows(rows, "power")).toEqual(rows);
+  expect(chartSeriesRows(rows, "t1")).toEqual([rows[1]]);
+  expect(chartSeriesRows([], "t1")).toEqual([]);
 });

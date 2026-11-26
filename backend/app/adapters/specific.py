@@ -16,7 +16,7 @@ from asyncio import Lock
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -852,7 +852,8 @@ class _DocumentedProtocolAdapter(DeviceAdapter):
         self._command_sequences[command.name] = sequence
         previous_tx = self._last_command_tx_monotonic.get(command.name)
         previous_rx = self._last_command_rx_monotonic.get(command.name)
-        logger.info("protocol TX equipment=%s command=%s", self.equipment, command.name)
+        log_transaction = logger.debug if command.name == "measurements" else logger.info
+        log_transaction("protocol TX equipment=%s command=%s", self.equipment, command.name)
         try:
             if expect_response:
                 response, elapsed_ms = await self.transport.query(
@@ -878,7 +879,8 @@ class _DocumentedProtocolAdapter(DeviceAdapter):
                 .replace("\n", "\\n"),
                 "tx_hex": command.request.hex(" ").upper(),
                 "timestamp_tx": boundary.get("timestamp_tx", timestamp.isoformat())
-                if tx_sent else None,
+                if tx_sent
+                else None,
                 "tx_sent": tx_sent,
                 "rx_ascii": "",
                 "rx_bytes": boundary.get("received_bytes", []),
@@ -925,7 +927,7 @@ class _DocumentedProtocolAdapter(DeviceAdapter):
                 transaction["buffer_drained_bytes"],
             )
             raise
-        logger.info(
+        log_transaction(
             "protocol RX equipment=%s command=%s length=%s elapsed_ms=%.2f",
             self.equipment,
             command.name,
@@ -979,7 +981,7 @@ class _DocumentedProtocolAdapter(DeviceAdapter):
             parser_error = getattr(self, "_last_response_parser_error", None)
             if parser_error:
                 transaction["parser_error"] = parser_error
-            logger.info(
+            log_transaction(
                 "response classification equipment=%s command=%s expected=%s actual=%s",
                 self.equipment,
                 command.name,
@@ -1925,9 +1927,15 @@ class Gpm8213UsbSerialAdapter(_DocumentedProtocolAdapter):
         self._reading = True
         self._stop_requested = False
         needs_connect = False
+        scheduled = datetime.now(UTC)
         try:
             while not self._stop_requested:
                 started = monotonic()
+                actual = datetime.now(UTC)
+                self.cycle_timing = {
+                    "scheduled_at": scheduled.isoformat(),
+                    "started_at": actual.isoformat(),
+                }
                 try:
                     if needs_connect:
                         delay = min(30, 2 ** min(self.recovery_status["consecutive_failures"], 5))
@@ -1942,8 +1950,14 @@ class Gpm8213UsbSerialAdapter(_DocumentedProtocolAdapter):
                         finally:
                             self._reconnecting = False
                         self._reading = True
+                    self.cycle_timing["transaction_started_at"] = datetime.now(UTC).isoformat()
                     reading = await self._read_once()
+                    self.cycle_timing["transaction_finished_at"] = (
+                        reading.received_timestamp.isoformat()
+                    )
+                    self.cycle_timing["result"] = "ok"
                 except (SerialTransportError, ProtocolResponseError) as exc:
+                    self.cycle_timing["result"] = type(exc).__name__
                     self.read_errors += 1
                     self._record_recovery_failure(exc)
                     if self.transport:
@@ -1956,10 +1970,15 @@ class Gpm8213UsbSerialAdapter(_DocumentedProtocolAdapter):
                 needs_connect = False
                 self.connection_state = "connected"
                 self.last_message_at = reading.received_timestamp
-                self.recovery_status.update(consecutive_failures=0, cause=None, message=None,
+                self.recovery_status.update(
+                    consecutive_failures=0,
+                    cause=None,
+                    message=None,
                     last_valid_at=reading.received_timestamp.isoformat(),
-                    next_attempt_delay_seconds=0)
+                    next_attempt_delay_seconds=0,
+                )
                 self._read_count += 1
+                scheduled = actual + timedelta(seconds=self.expected_interval_seconds)
                 yield reading
                 remaining = self.expected_interval_seconds - (monotonic() - started)
                 if remaining > 0:
@@ -2067,7 +2086,7 @@ class Gpm8213UsbSerialAdapter(_DocumentedProtocolAdapter):
             "normalized_reading": reading.model_dump(mode="json"),
         }
         values = reading.raw_payload["parsed_values"]
-        logger.info(
+        logger.debug(
             "GPM measurement Vrms=%s Irms=%s P=%s VA=%s VHz=%s PF=%s VAR=%s IHz=%s",
             values["Vrms"],
             values["Irms"],
@@ -2078,7 +2097,7 @@ class Gpm8213UsbSerialAdapter(_DocumentedProtocolAdapter):
             values["VAR"],
             values["IHz"],
         )
-        logger.info("parser success equipment=%s command=measurements", self.equipment)
+        logger.debug("parser success equipment=%s command=measurements", self.equipment)
         return reading
 
 

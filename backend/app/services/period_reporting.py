@@ -205,28 +205,6 @@ def _power_cycle_analysis(electrical: list[dict[str, Any]]) -> dict[str, Any] | 
     }
 
 
-def _interval_quality(
-    points: list[dict[str, Any]], max_energy_gap_seconds: float
-) -> tuple[list[float], int, float]:
-    ordered = sorted(points, key=lambda point: point["timestamp"])
-    intervals = [
-        (current["timestamp"] - previous["timestamp"]).total_seconds()
-        for previous, current in zip(ordered, ordered[1:], strict=False)
-        if current["timestamp"] > previous["timestamp"]
-    ]
-    if not intervals:
-        return [], 0, 0.0
-    median_interval = statistics.median(intervals)
-    gap_threshold = min(max_energy_gap_seconds, max(1.0, median_interval * 5))
-    gaps = [
-        (current["timestamp"] - previous["timestamp"]).total_seconds()
-        for previous, current in zip(ordered, ordered[1:], strict=False)
-        if (current["timestamp"] - previous["timestamp"]).total_seconds() > gap_threshold
-        or previous.get("acquisition_epoch") != current.get("acquisition_epoch")
-    ]
-    return intervals, len(gaps), sum(gaps)
-
-
 def _integrate_energy_wh(
     points: list[dict[str, Any]], max_gap_seconds: float
 ) -> tuple[float, int, float]:
@@ -268,13 +246,6 @@ def period_statistics(data: dict[str, Any]) -> dict[str, Any]:
     gaps = 0
     gap_seconds = 0.0
     observed_intervals: list[float] = []
-    for points in [*by_session_electrical.values(), *by_session_temperature.values()]:
-        intervals, stream_gaps, stream_gap_seconds = _interval_quality(
-            points, settings.report_energy_max_gap_seconds
-        )
-        observed_intervals.extend(intervals)
-        gaps += stream_gaps
-        gap_seconds += stream_gap_seconds
     for points in by_session_electrical.values():
         session_energy, excluded, excluded_seconds = _integrate_energy_wh(
             points, settings.report_energy_max_gap_seconds
@@ -289,7 +260,6 @@ def period_statistics(data: dict[str, Any]) -> dict[str, Any]:
         if len(all_timestamps) > 1
         else 0.0
     )
-    median_interval = statistics.median(observed_intervals) if observed_intervals else None
     channel_values: dict[int, list[float]] = defaultdict(list)
     channel_available: Counter[int] = Counter()
     channel_expected: Counter[int] = Counter()
@@ -447,6 +417,30 @@ def period_statistics(data: dict[str, Any]) -> dict[str, Any]:
                 reasons.append("late_start")
             if expected and expected >= 10 and len(stream) < expected * 0.8:
                 reasons.append("missing_samples")
+            limit = stream_gap_limit(
+                stream, session, "thermal" if role == "temperature" else "electrical"
+            )
+            missing = [
+                duration
+                for duration, a, b in zip(intervals, stream, stream[1:], strict=False)
+                if duration > limit or a.get("acquisition_epoch") != b.get("acquisition_epoch")
+            ]
+            gaps += len(missing)
+            gap_seconds += sum(missing)
+            observed_intervals.extend(intervals)
+            ordered = sorted(intervals)
+            trailing = (end - stream[-1]["timestamp"]).total_seconds() if stream else None
+            duration = max(0, (end - origin).total_seconds())
+            uncovered = duration if not stream else sum(missing) + (delay or 0) + (trailing or 0)
+            valid = [
+                p
+                for p in stream
+                if (
+                    p.get("active_power_w") is not None
+                    if role == "electrical"
+                    else any(v is not None for v in p["channels"].values())
+                )
+            ]
             source_quality.append(
                 {
                     "session_id": session["id"],
@@ -458,9 +452,27 @@ def period_statistics(data: dict[str, Any]) -> dict[str, Any]:
                     "reasons": reasons,
                     "first_delay_seconds": delay,
                     "observed_interval_seconds": observed,
-                    "has_issue": issue or frequency_reduced,
+                    "gap_count": len(missing),
+                    "gap_seconds": sum(missing),
+                    "largest_gap_seconds": max(missing, default=0),
+                    "first_valid_at": valid[0]["timestamp"].isoformat() if valid else None,
+                    "last_valid_at": valid[-1]["timestamp"].isoformat() if valid else None,
+                    "first_at": stream[0]["timestamp"].isoformat() if stream else None,
+                    "last_at": stream[-1]["timestamp"].isoformat() if stream else None,
+                    "last_delay_seconds": trailing,
+                    "coverage_fraction": max(0, 1 - uncovered / duration) if duration else None,
+                    "mean_interval_seconds": statistics.mean(intervals) if intervals else None,
+                    "max_interval_seconds": max(intervals, default=None),
+                    "p95_interval_seconds": ordered[math.ceil(0.95 * len(ordered)) - 1]
+                    if ordered
+                    else None,
+                    "p99_interval_seconds": ordered[math.ceil(0.99 * len(ordered)) - 1]
+                    if ordered
+                    else None,
+                    "has_issue": issue or frequency_reduced or bool(missing),
                 }
             )
+    median_interval = statistics.median(observed_intervals) if observed_intervals else None
     analyzed_seconds = max(0.0, (request.end - request.start).total_seconds())
     full_session_seconds = sum(
         max(
@@ -591,7 +603,11 @@ def stream_gap_limit(points, session, source):
     ]
     observed = statistics.median(intervals) if intervals else None
     # A slower, valid source is not an interruption. Never infer DUT state from a gap.
-    interval = max(cadence / 1000 if cadence else 0, observed or 0)
+    interval = cadence / 1000 if cadence else observed or 0
+    if source == "thermal" and any(
+        d.get("protocol") == "wh_xl32_modbus" for d in session["devices"]
+    ):
+        interval = max(1.3, interval)
     return max(2 * interval, 0.1) if interval else settings.report_energy_max_gap_seconds
 
 
@@ -1308,6 +1324,7 @@ class PeriodReportDataService:
                         "name": devices[device_id].name
                         if device_id in devices
                         else f"#{device_id}",
+                        "protocol": devices[device_id].protocol if device_id in devices else None,
                         "role": roles_by_session[session.id].get(device_id, "combined"),
                         "manufacturer": devices[device_id].manufacturer
                         if device_id in devices
@@ -1321,7 +1338,17 @@ class PeriodReportDataService:
                         "cadence_ms": (session.metadata_json or {})
                         .get("source_cadence_ms", {})
                         .get(str(device_id))
-                        or (devices[device_id].metadata_json or {}).get("expected_interval_ms")
+                        or (
+                            (devices[device_id].metadata_json or {}).get("expected_interval_ms")
+                            if devices[device_id].protocol
+                            not in {"wh_xl32_modbus", "gpm8213_serial"}
+                            else None
+                        )
+                        or (
+                            session.sample_interval_ms
+                            if devices[device_id].protocol == "simulator"
+                            else None
+                        )
                         if device_id in devices
                         else None,
                     }

@@ -72,6 +72,9 @@ class DeviceInput(BaseModel):
 
     @model_validator(mode="after")
     def physical_defaults(self) -> "DeviceInput":
+        interval = self.metadata.get("acquisition_interval_s", 1)
+        if type(interval) is not int or interval not in (1, 2, 3, 5):
+            raise ValueError("Intervalo de aquisição inválido.")
         if self.protocol == "wh_xl32_modbus":
             unit = self.metadata.get("modbus_address", 1)
             if type(unit) is not int or not 1 <= unit <= 247:

@@ -12,6 +12,9 @@ const metrics = [
   ["last_successful_fetch_at", "Último FETCH válido"],
 ];
 const scanMetrics = [
+  ["scheduled_at", "Horário programado"], ["started_at", "Início do ciclo"],
+  ["transaction_started_at", "Início da varredura"], ["transaction_finished_at", "Fim da varredura"],
+  ["worker_to_loop_ms", "Fim da varredura até processamento (ms)"],
   ["scans_started", "Varreduras iniciadas"], ["scans_complete", "Varreduras completas"],
   ["scans_partial", "Varreduras interrompidas após resposta parcial"],
   ["scans_aborted", "Varreduras interrompidas (total)"], ["successful_queries", "Consultas válidas"],
@@ -21,6 +24,8 @@ const scanMetrics = [
   ["scan_p95_ms", "Percentil 95 de varredura (ms)"],
 ];
 const pipelineMetrics = [
+  ["last_commit_at", "Horário da última gravação"], ["last_publish_at", "Horário da última publicação"],
+  ["last_writer_wait_ms", "Espera pelo gravador (ms)"],
   ["last_commit_ms", "Última gravação do lote (ms)"],
   ["latest_capture_to_commit_ms", "Captura mais recente do lote até a gravação (ms)"],
   ["last_publish_ms", "Publicação nas filas WebSocket (ms)"],

@@ -28,6 +28,8 @@ export function buildCombinedView(
   readings: Reading[],
   timeAxisMode: TimeAxisMode = "synchronized",
   sessionStartedAt?: string,
+  electricalMs?: number,
+  thermalMs?: number,
 ) {
   const origin = sessionStartedAt ? parseUtcTimestamp(sessionStartedAt) : -Infinity;
   readings = readings.map((reading) => ({ ...reading, timestamp: reading.received_timestamp ?? reading.timestamp }))
@@ -51,7 +53,7 @@ export function buildCombinedView(
     return row;
   });
 
-  const gaps = [...observedGaps(electricalPoints, "electrical"), ...observedGaps(thermalPoints, "thermal")];
+  const gaps = [...observedGaps(electricalPoints, "electrical", electricalMs), ...observedGaps(thermalPoints, "thermal", thermalMs)];
   return {
     electricalReadings,
     temperatureReadings,
@@ -60,7 +62,6 @@ export function buildCombinedView(
     gaps,
     chartData: mergeIndependentSeries(
       electricalPoints, thermalPoints, timeAxisMode, sessionStartedAt,
-      gaps,
     ),
   };
 }

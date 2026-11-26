@@ -6,7 +6,7 @@ import math
 import struct
 from collections import deque
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from time import monotonic, sleep
 
 from serial.tools import list_ports
@@ -88,6 +88,7 @@ class WhXl32Adapter(DeviceAdapter):
         self.scan_ms = deque(maxlen=120)
         self.open_count = self.good_count = 0
         self.last_scan_metrics = {}
+        self.cycle_timing = {}
         self.last_queries = []
         self.last = None
         self.errors = 0
@@ -207,6 +208,14 @@ class WhXl32Adapter(DeviceAdapter):
                 self.crc_errors += "CRC" in str(exc)
                 raise
             else:
+                self.cycle_timing.update(
+                    transaction_started_at=reading.raw_payload["scan_started_at"],
+                    transaction_finished_at=reading.received_timestamp.isoformat(),
+                    worker_to_loop_ms=(
+                        datetime.now(UTC) - reading.received_timestamp
+                    ).total_seconds()
+                    * 1000,
+                )
                 self.complete_scans += 1
                 self.scan_ms.append(1000 * (monotonic() - started))
                 self.good_count = reading.channel_quality.count("good")
@@ -219,6 +228,7 @@ class WhXl32Adapter(DeviceAdapter):
     def scan_metrics(self):
         times = sorted(self.scan_ms)
         return {
+            **self.cycle_timing,
             "scans_started": self.scans,
             "scans_complete": self.complete_scans,
             "scans_partial": self.partial_scans,
@@ -266,8 +276,14 @@ class WhXl32Adapter(DeviceAdapter):
     async def start_reading(self):
         self.running = True
         failures = 0
+        scheduled = datetime.now(UTC)
         while self.running:
             started = monotonic()
+            actual = datetime.now(UTC)
+            self.cycle_timing = {
+                "scheduled_at": scheduled.isoformat(),
+                "started_at": actual.isoformat(),
+            }
             try:
                 if not self.transport.is_open:
                     self.reopens += 1
@@ -288,10 +304,13 @@ class WhXl32Adapter(DeviceAdapter):
                 self.connection_state = "recovering"
                 self.recovery_status = {"message": str(exc), "attempt": failures}
                 await self.transport.close()
-                await asyncio.sleep(min(8, 2 ** min(3, failures)))
+                backoff = min(8, 2 ** min(3, failures))
+                scheduled = datetime.now(UTC) + timedelta(seconds=backoff)
+                await asyncio.sleep(backoff)
                 continue
             failures = 0
             self.last = reading.timestamp
+            scheduled = actual + timedelta(seconds=self.expected_interval_seconds)
             yield reading
             await asyncio.sleep(max(0, self.expected_interval_seconds - (monotonic() - started)))
 

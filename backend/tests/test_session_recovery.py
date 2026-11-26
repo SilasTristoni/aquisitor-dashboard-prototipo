@@ -314,7 +314,7 @@ def test_short_restart_breaks_energy_and_plot_without_artificial_rows(client):
         )
         data = PeriodReportDataService(db).collect(request)
         assert len(data["electrical"]) == 2
-        assert len(_segments(data["electrical"])) == 2
+        assert _segments(data["electrical"]) == [data["electrical"]]
         preview = PeriodReportDataService(db).preview_data(data, request)
         assert len(preview["series"][0]["gaps"]) == 1
         assert data["statistics"]["electrical"]["energy_wh"] == 0

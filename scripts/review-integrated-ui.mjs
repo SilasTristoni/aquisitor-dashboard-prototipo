@@ -220,11 +220,19 @@ try {
         // Finish Recharts measurements/animations before recording the rendered layout.
         await page.waitForTimeout(400);
         if (process.env.UX_AVAILABILITY && !process.env.UX_BASELINE) {
-          await page.waitForFunction(() => document.querySelectorAll('.availability-reference line').length === 6);
-          const references = await page.locator('.availability-reference line').evaluateAll(lines => lines.map(line => ({ x1: Number(line.getAttribute('x1')), x2: Number(line.getAttribute('x2')), y1: Number(line.getAttribute('y1')), y2: Number(line.getAttribute('y2')) })));
-          assert.ok(references.every(line => Object.values(line).every(Number.isFinite)));
-          assert.equal(references.filter(line => Math.abs(line.y1 - line.y2) < 0.01 && line.x2 > line.x1).length, 2, 'two horizontal zero references required');
-          assert.equal(references.filter(line => line.y2 < line.y1).length, 2, 'two recoveries to real samples required');
+          const curves = page.locator('path.recharts-line-curve[d]');
+          await curves.first().waitFor();
+          assert.ok(await curves.count() >= 2, "electrical and thermal curves are visible");
+          for (const d of await curves.evaluateAll(paths => paths.map(path => path.getAttribute('d')))) {
+            assert.equal((d.match(/M/g) || []).length, 1, 'one continuous path per physical series');
+          }
+          assert.equal(await page.locator('.availability-reference').count(), 0);
+          const hit = page.locator('.gap-hit').last();
+          await hit.hover({ force: true });
+          await page.getByRole('tooltip').filter({hasText:'Sem aquisição'}).waitFor();
+          await mkdir(output, { recursive: true });
+          await page.screenshot({path:resolve(output, `${physicalWidth}-${scenario}-tooltip.png`)});
+          await page.mouse.move(0, 0);
         }
         if (process.env.UX_CHART_CHECKS && scenario === 'lost-sources') {
           await page.waitForFunction(() => Number(document.querySelector('.xAxis .recharts-cartesian-axis-line')?.getAttribute('x2')) > 0);

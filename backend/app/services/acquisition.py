@@ -74,6 +74,9 @@ class DeviceRuntime:
     paused: bool = False
     buffer: list[DeviceReading] = field(default_factory=list)
     capture_to_commit_ms: float | None = None
+    last_commit_at: datetime | None = None
+    last_publish_at: datetime | None = None
+    writer_wait_ms: float | None = None
     alert_ms: float | None = None
     persist_ms: float | None = None
     publish_ms: float | None = None
@@ -94,6 +97,7 @@ class DeviceRuntime:
 
 class AcquisitionService:
     def __init__(self) -> None:
+        self.writer_wakeup = asyncio.Event()
         self.writer_executor = None
         self._writer_lock = asyncio.Lock()
         self.runtimes: dict[int, DeviceRuntime] = {}
@@ -295,6 +299,7 @@ class AcquisitionService:
             }
         )
         await websocket_hub.publish("measurement.created", payload)
+        runtime.last_publish_at = datetime.now(UTC)
         runtime.publish_ms = 1000 * (monotonic() - started)
         age = datetime.now(UTC) - utc(reading.received_timestamp)
         runtime.publish_age_ms = age.total_seconds() * 1000
@@ -361,8 +366,14 @@ class AcquisitionService:
             from app.adapters.wh_xl32 import WhXl32Adapter
 
             metadata = device.metadata_json or {}
-            return WhXl32Adapter(device.port, device.baud_rate, metadata.get("modbus_address", 1),
-                                 usb=metadata.get("usb"))
+            adapter = WhXl32Adapter(
+                device.port,
+                device.baud_rate,
+                metadata.get("modbus_address", 1),
+                usb=metadata.get("usb"),
+            )
+            adapter.expected_interval_seconds = metadata.get("acquisition_interval_s", 1)
+            return adapter
         if device.protocol == "at4532_serial":
             policy = at4532_identity_fallback_policy(device)
             adapter = At4532Adapter(
@@ -380,10 +391,19 @@ class AcquisitionService:
             return adapter
         if device.protocol == "gpm8213_serial":
             usb = (device.metadata_json or {}).get("usb", {})
-            return Gpm8213Adapter(device.port, device.baud_rate, usb_identity={
-                "vid": usb.get("vid"), "pid": usb.get("pid"),
-                "serial_number": usb.get("serial_number") or device.serial_number,
-            })
+            adapter = Gpm8213Adapter(
+                device.port,
+                device.baud_rate,
+                usb_identity={
+                    "vid": usb.get("vid"),
+                    "pid": usb.get("pid"),
+                    "serial_number": usb.get("serial_number") or device.serial_number,
+                },
+            )
+            adapter.expected_interval_seconds = (device.metadata_json or {}).get(
+                "acquisition_interval_s", 1
+            )
+            return adapter
         raise ValueError(f"Protocolo não suportado: {device.protocol}")
 
     @staticmethod
@@ -745,7 +765,12 @@ class AcquisitionService:
         except Exception as exc:
             flush_error = exc
             cleanup_errors.append(exc)
-            logger.exception("failed to flush before disconnect device_id=%s", device_id)
+            logger.error(
+                "failed to flush before disconnect device_id=%s error=%s",
+                device_id,
+                type(exc).__name__,
+                exc_info=not isinstance(exc, STORAGE_ERRORS),
+            )
         try:
             await runtime.adapter.disconnect()
         except Exception as exc:
@@ -781,8 +806,13 @@ class AcquisitionService:
                         )
                     )
                     db.commit()
-            except Exception:
-                logger.exception("failed to persist disconnection error device_id=%s", device_id)
+            except Exception as exc:
+                logger.error(
+                    "failed to persist disconnection error device_id=%s error=%s",
+                    device_id,
+                    type(exc).__name__,
+                    exc_info=not isinstance(exc, STORAGE_ERRORS),
+                )
             await websocket_hub.publish(
                 "device.status",
                 {
@@ -798,11 +828,15 @@ class AcquisitionService:
             from app.core.physical_trace import journal
 
             try:
-                journal.snapshot(kind="disconnected_runtime", device_id=device_id,
-                                 status=await self.status(device_id),
-                                 transactions=list(getattr(runtime.adapter, "transactions", [])),
-                                 input_boundary_metrics=getattr(
-                                     runtime.adapter, "input_boundary_diagnostics", lambda: {})())
+                journal.snapshot(
+                    kind="disconnected_runtime",
+                    device_id=device_id,
+                    status=await self.status(device_id),
+                    transactions=list(getattr(runtime.adapter, "transactions", [])),
+                    input_boundary_metrics=getattr(
+                        runtime.adapter, "input_boundary_diagnostics", lambda: {}
+                    )(),
+                )
             except Exception:
                 journal.write_errors += 1
         self.runtimes.pop(device_id, None)
@@ -927,7 +961,8 @@ class AcquisitionService:
             else 0
         )
         runtime_failed = bool(
-            runtime.storage_fault or runtime.last_error
+            runtime.storage_fault
+            or runtime.last_error
             or (runtime.task and runtime.task.done() and not runtime.task.cancelled())
         )
         intervals = [
@@ -949,6 +984,13 @@ class AcquisitionService:
             "cadence_degraded": len(intervals) >= 4 and observed > expected * 1.5,
             "pipeline": {
                 "last_commit_ms": runtime.persist_ms,
+                "last_writer_wait_ms": runtime.writer_wait_ms,
+                "last_commit_at": runtime.last_commit_at.isoformat()
+                if runtime.last_commit_at
+                else None,
+                "last_publish_at": runtime.last_publish_at.isoformat()
+                if runtime.last_publish_at
+                else None,
                 "last_publish_ms": runtime.publish_ms,
                 "capture_to_publish_ms": runtime.publish_age_ms,
                 "latest_capture_to_commit_ms": runtime.capture_to_commit_ms,
@@ -1134,41 +1176,36 @@ class AcquisitionService:
                     self._capture_prepared(device_id, reading)
                 if runtime.session_id and not runtime.paused:
                     runtime.buffer.append(reading)
-                    try:
-                        if not runtime.storage_fault:
+                    if self.writer_executor is not None:
+                        if len(runtime.buffer) >= settings.measurement_batch_size:
+                            self.writer_wakeup.set()
+                    elif (
+                        len(runtime.buffer) >= settings.measurement_batch_size
+                        or monotonic() - runtime.last_flush >= 2
+                    ):
+                        try:
                             with bounded_pending_writes():
-                                alert_start = monotonic()
-                                await self._evaluate_alerts(device_id, runtime, reading)
-                                runtime.alert_ms = (monotonic() - alert_start) * 1000
-                                if (
-                                    len(runtime.buffer) >= settings.measurement_batch_size
-                                    or monotonic() - runtime.last_flush >= 2
-                                ):
-                                    await self._flush(device_id, runtime)
-                    except STORAGE_ERRORS as exc:
-                        if not runtime.storage_fault:
-                            record_failure(runtime, device_id, exc)
-                    # Backpressure at the producer yield: no accumulating samples or
-                    # physical reconnect due to a storage fault. Timer/manual flush
-                    # clears this condition only after a successful commit.
-                    while runtime.storage_fault:
-                        await asyncio.sleep(0.1)
+                                await self._flush(device_id, runtime)
+                        except STORAGE_ERRORS:
+                            pass  # _flush recorded the fault and retained the entire batch.
                 if runtime.pending_start is None:
                     # A live reading may arrive while the first batch is committing in the worker.
                     if runtime.initial_publication is not None:
                         await runtime.initial_publication.wait()
                     await self._publish_reading(device_id, runtime, reading)
+                # Apply backpressure only at an actual fault or bounded high-water mark.
+                while runtime.storage_fault or (
+                    self.writer_executor is not None
+                    and len(runtime.buffer) >= max(4, settings.measurement_batch_size * 4)
+                ):
+                    await asyncio.sleep(0.05)
+
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             runtime.last_error = f"{type(exc).__name__}: {exc}"
             logger.exception("Acquisition loop failed for device %s", device_id)
             cleanup_errors: list[str] = []
-            try:
-                await self._flush(device_id, runtime)
-            except Exception as flush_exc:
-                cleanup_errors.append(f"flush={type(flush_exc).__name__}: {flush_exc}")
-                logger.exception("Failed to flush buffered readings for device %s", device_id)
             try:
                 await runtime.adapter.stop_reading()
             except Exception as stop_exc:
@@ -1180,7 +1217,13 @@ class AcquisitionService:
                 cleanup_errors.append(f"close={type(close_exc).__name__}: {close_exc}")
                 logger.exception("Failed to close errored adapter for device %s", device_id)
             if cleanup_errors:
-                runtime.last_error = f"{runtime.last_error}; {'; '.join(cleanup_errors)}"
+                runtime.last_error += "; " + "; ".join(cleanup_errors)
+            try:
+                await self._flush(device_id, runtime)
+            except Exception as flush_exc:
+                cleanup_errors.append(f"flush={type(flush_exc).__name__}: {flush_exc}")
+                runtime.last_error += "; " + cleanup_errors[-1]
+                logger.exception("Failed to flush buffered readings for device %s", device_id)
             try:
                 with sample_write_session(SessionLocal) as db:
                     db.add(
@@ -1199,8 +1242,11 @@ class AcquisitionService:
                     )
                     db.commit()
             except Exception as event_exc:
-                logger.error("Could not persist acquisition error event device_id=%s error_type=%s",
-                             device_id, type(event_exc).__name__)
+                logger.error(
+                    "Could not persist acquisition error event device_id=%s error_type=%s",
+                    device_id,
+                    type(event_exc).__name__,
+                )
             await websocket_hub.publish(
                 "device.status",
                 {"device_id": device_id, "state": "error", "message": "Falha de aquisição"},
@@ -1214,6 +1260,7 @@ class AcquisitionService:
             raise
 
     async def _commit_samples(self, device_id: int, runtime: DeviceRuntime) -> None:
+        queued = monotonic()
         async with self._writer_lock:
             if not runtime.buffer or not runtime.session_id:
                 runtime.last_flush = monotonic()
@@ -1221,12 +1268,18 @@ class AcquisitionService:
             readings = runtime.buffer[:]
             started = monotonic()
             # A cancelled producer must acknowledge a successful commit before final flush.
+            cooldowns = runtime.last_alerts.copy()
+            alerts = []
+            timings = {}
             args = (
                 device_id,
                 runtime.session_id,
                 readings,
                 runtime.persisted_count,
                 runtime.storage_fault,
+                cooldowns,
+                alerts,
+                timings,
             )
             cancelled = False
             if self.writer_executor is None:
@@ -1243,6 +1296,10 @@ class AcquisitionService:
                 except asyncio.CancelledError:
                     cancelled = True
                     await worker
+            runtime.last_commit_at = datetime.now(UTC)
+            runtime.writer_wait_ms = (started - queued) * 1000
+            runtime.alert_ms = timings.get("alert_ms")
+            runtime.last_alerts = cooldowns
             runtime.persist_ms = (monotonic() - started) * 1000
             runtime.capture_to_commit_ms = (
                 datetime.now(UTC) - utc(readings[-1].received_timestamp)
@@ -1254,11 +1311,15 @@ class AcquisitionService:
                 runtime.storage_interruptions += 1
                 runtime.storage_fault = None
 
+            for alert in alerts:
+                await websocket_hub.publish("alert.created", alert)
             if cancelled:
                 raise asyncio.CancelledError
 
     @staticmethod
-    def _write_batch(device_id, session_id, readings, persisted_count, storage_fault):
+    def _write_batch(
+        device_id, session_id, readings, persisted_count, storage_fault, cooldowns, alerts, timings
+    ):
         with sample_write_session(SessionLocal) as db:
             role = (
                 db.scalar(
@@ -1275,7 +1336,19 @@ class AcquisitionService:
                     select(ChannelConfiguration).where(ChannelConfiguration.device_id == device_id)
                 )
             }
+            rules = list(
+                db.scalars(
+                    select(AlertRule).where(
+                        AlertRule.device_id == device_id, AlertRule.enabled.is_(True)
+                    )
+                )
+            )
             for sequence, reading in enumerate(readings, persisted_count + 1):
+                alert_start = monotonic()
+                AcquisitionService._batch_alerts(db, rules, session_id, reading, cooldowns, alerts)
+                timings["alert_ms"] = (
+                    timings.get("alert_ms", 0) + (monotonic() - alert_start) * 1000
+                )
                 if role in {"combined", "electrical"}:
                     db.add(
                         ElectricalSample(
@@ -1362,70 +1435,61 @@ class AcquisitionService:
                     ]
                     db.add(measurement)
             if storage_fault:
-                db.add(SystemEvent(
-                    device_id=device_id, session_id=session_id, level="warning",
-                    category="storage_recovered",
-                    message="Gravação recuperada após interrupção; verificar lacuna do ensaio",
-                    details={**storage_fault,
-                             "recovered_at": datetime.now(UTC).isoformat()},
-                ))
+                db.add(
+                    SystemEvent(
+                        device_id=device_id,
+                        session_id=session_id,
+                        level="warning",
+                        category="storage_recovered",
+                        message="Gravação recuperada após interrupção; verificar lacuna do ensaio",
+                        details={**storage_fault, "recovered_at": datetime.now(UTC).isoformat()},
+                    )
+                )
             db.commit()
 
-    async def _evaluate_alerts(
-        self, device_id: int, runtime: DeviceRuntime, reading: DeviceReading
-    ) -> None:
-        if not runtime.session_id:
-            return
-        now = monotonic()
-        created: list[dict] = []
-        with sample_write_session(SessionLocal) as db:
-            rules = db.scalars(
-                select(AlertRule).where(
-                    AlertRule.device_id == device_id, AlertRule.enabled.is_(True)
+    @staticmethod
+    def _batch_alerts(db, rules, session_id, reading, cooldowns, alerts):
+        now = utc(reading.received_timestamp).timestamp()
+        for rule in rules:
+            values: list[tuple[int | None, float]] = []
+            if rule.metric == "power" and reading.power_w is not None:
+                values = [(None, reading.power_w)]
+            elif rule.metric == "temperature":
+                values = [
+                    (index, value)
+                    for index, value in enumerate(reading.temperatures_c, 1)
+                    if value is not None and (rule.channel is None or rule.channel == index)
+                ]
+            for channel, value in values:
+                key = (rule.id, channel)
+                if not _compare(value, rule.operator, rule.threshold):
+                    continue
+                if now - cooldowns.get(key, -1e12) < rule.cooldown_seconds:
+                    continue
+                cooldowns[key] = now
+                event = AlertEvent(
+                    session_id=session_id,
+                    timestamp=reading.received_timestamp,
+                    rule_id=rule.id,
+                    metric=rule.metric,
+                    channel=channel,
+                    measured_value=value,
+                    threshold=rule.threshold,
+                    severity=rule.severity,
                 )
-            ).all()
-            for rule in rules:
-                values: list[tuple[int | None, float]] = []
-                if rule.metric == "power" and reading.power_w is not None:
-                    values = [(None, reading.power_w)]
-                elif rule.metric == "temperature":
-                    values = [
-                        (index, value)
-                        for index, value in enumerate(reading.temperatures_c, 1)
-                        if value is not None and (rule.channel is None or rule.channel == index)
-                    ]
-                for channel, value in values:
-                    key = (rule.id, channel)
-                    if not _compare(value, rule.operator, rule.threshold):
-                        continue
-                    if now - runtime.last_alerts.get(key, -1e12) < rule.cooldown_seconds:
-                        continue
-                    runtime.last_alerts[key] = now
-                    event = AlertEvent(
-                        session_id=runtime.session_id,
-                        rule_id=rule.id,
-                        metric=rule.metric,
-                        channel=channel,
-                        measured_value=value,
-                        threshold=rule.threshold,
-                        severity=rule.severity,
-                    )
-                    db.add(event)
-                    db.flush()
-                    created.append(
-                        {
-                            "id": event.id,
-                            "session_id": runtime.session_id,
-                            "metric": rule.metric,
-                            "channel": channel,
-                            "measured_value": value,
-                            "threshold": rule.threshold,
-                            "severity": rule.severity,
-                        }
-                    )
-            db.commit()
-        for alert in created:
-            await websocket_hub.publish("alert.created", alert)
+                db.add(event)
+                db.flush()
+                alerts.append(
+                    {
+                        "id": event.id,
+                        "session_id": session_id,
+                        "metric": rule.metric,
+                        "channel": channel,
+                        "measured_value": value,
+                        "threshold": rule.threshold,
+                        "severity": rule.severity,
+                    }
+                )
 
 
 acquisition_service = AcquisitionService()

@@ -419,6 +419,18 @@ export default function DevicesDiscoveryPage() {
                 <div><span>ÚLTIMA CONEXÃO</span><strong>{formatDate(device.last_connected_at)}</strong></div>
               </div>
               {device.protocol === "wh_xl32_modbus" && <p className="hint">Modbus RTU · endereço {Number(device.metadata?.modbus_address ?? 1)} · 32 canais{status.latest_reading && <> · {status.valid_channels} válidos · {status.latest_reading.channel_quality.filter((q: string) => q === "open_sensor").length} possíveis OPEN · última varredura {formatDate(status.last_message_at)}</>}{status.observed_interval_ms != null && <> · intervalo {Math.round(status.observed_interval_ms)} ms</>}{status.last_error && <> · {status.last_error}</>}</p>}
+              {["wh_xl32_modbus", "gpm8213_serial"].includes(device.protocol) && <label className="compact-field">
+                Intervalo de aquisição
+                <select value={Number(device.metadata?.acquisition_interval_s ?? 1)} disabled={status.connected || user?.role !== "admin"}
+                  onChange={async event => {
+                    try {
+                      const updated = await api<Device>(`/devices/${device.id}/cadence/${event.target.value}`, { method: "PATCH" });
+                      setDevices(current => current.map(item => item.id === device.id ? updated : item));
+                    } catch (err) { setError(friendlyApiMessage(err instanceof Error ? err.message : "Falha ao ajustar intervalo.")); }
+                  }}>
+                  {[1, 2, 3, 5].map(seconds => <option key={seconds} value={seconds}>{seconds} s</option>)}
+                </select>
+              </label>}
               <div className="device-actions">
                 {device.protocol === "at4532_serial" || device.protocol === "gpm8213_serial" ? <>
                   <button className="button secondary" disabled={Boolean(test?.loading)} onClick={() => void testConnection(device, "identity")}><FlaskConical /> Testar identificação</button>

@@ -30,6 +30,7 @@ from app.services.pending_persistence import bounded_pending_writes, pending_sam
 from app.services.protocol_probe import protocol_probe_service
 from app.services.serial_diagnostic import real_serial_diagnostic_service
 from app.services.session_recovery import recovery_service
+from app.services.storage_health import STORAGE_ERRORS
 from app.services.usb_discovery import usb_discovery_service
 
 settings = get_settings()
@@ -265,9 +266,10 @@ async def lifespan(_: FastAPI):
                 try:
                     with bounded_pending_writes():
                         await acquisition_service.disconnect(device_id)
-                except Exception:
-                    logging.getLogger(__name__).exception(
-                        "shutdown failed for acquisition device_id=%s", device_id
+                except Exception as exc:
+                    logging.getLogger(__name__).error(
+                        "shutdown failed for acquisition device_id=%s error=%s", device_id,
+                        type(exc).__name__, exc_info=not isinstance(exc, STORAGE_ERRORS),
                     )
             recovery_service.shutdown()
             acquisition_service.last_connection_results.clear()

@@ -151,10 +151,9 @@ def test_gaps_derived_before_downsampling_zero_not_missing(client, monkeypatch):
                 {"timestamp": start + timedelta(seconds=i), "v": v}
                 for i, v in enumerate([0, None, 1])
             ],
-            60,
             "v",
         )
-        assert [[p["v"] for p in part] for part in segments] == [[0], [1]]
+        assert [[p["v"] for p in part] for part in segments] == [[0, 1]]
 
 
 def test_legacy_invalid_channel_excluded_without_rewriting_stored_sample(client):

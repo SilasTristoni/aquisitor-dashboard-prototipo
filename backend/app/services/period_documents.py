@@ -34,7 +34,7 @@ from reportlab.platypus import (
 )
 
 from app.schemas.contracts import PeriodReportRequest
-from app.services.period_reporting import downsample_time_buckets, stream_gap_limit
+from app.services.period_reporting import downsample_time_buckets
 
 POWER_COLOR = "#2563EB"
 CHANNEL_COLORS = [
@@ -63,62 +63,13 @@ def safe_report_filename(title: str, extension: str) -> str:
     return f"{(stem or 'relatorio-thermopower')[:80]}.{extension}"
 
 
-def _segments(
-    points: list[dict[str, Any]],
-    gap_seconds: float = 60.0,
-    value_key: str | None = None,
-    boundaries=(),
-) -> list[list[dict[str, Any]]]:
-    if not points:
-        return []
-    ordered = sorted(points, key=lambda item: item["timestamp"])
-    result = [[]]
-    for point in ordered:
-        if value_key and (point.get(value_key) is None or not math.isfinite(point[value_key])):
-            if result[-1]:
-                result.append([])
-            continue
-        if result[-1] and (
-            (point["timestamp"] - result[-1][-1]["timestamp"]).total_seconds() > gap_seconds
-            or point.get("acquisition_epoch") != result[-1][-1].get("acquisition_epoch")
-            or any(
-                result[-1][-1]["timestamp"] <= boundary < point["timestamp"]
-                for boundary in boundaries
-            )
-        ):
-            result.append([])
-        result[-1].append(point)
-    return [segment for segment in result if segment]
-
-
-def draw_availability(axis, data, request, session, points, power_scale=1):
-    from app.services.source_availability import visual_segments
-
-    intervals = [
-        item for item in data.get("availability", []) if item["session_id"] == session["id"]
-    ]
-    origin = datetime.fromisoformat(session["started_at"])
-    for index, segment in enumerate(visual_segments(intervals, points, request.start, request.end)):
-        x = [
-            at if request.time_axis_mode == "real" else (at - origin).total_seconds()
-            for at, _ in segment
-        ]
-        axis.plot(
-            x,
-            [value / power_scale for _, value in segment],
-            color="#64748b",
-            linewidth=1.8,
-            linestyle="--",
-            label="GPM indisponível · referência 0 W" if index == 0 else None,
-        )
-
-
-def availability_boundaries(data, session_id):
-    return [
-        datetime.fromisoformat(item["start"])
-        for item in data.get("availability", [])
-        if item["session_id"] == session_id
-    ]
+def _segments(points, value_key="active_power_w"):
+    """One polyline per measured series of a single session."""
+    valid = sorted(
+        (p for p in points if p.get(value_key) is not None and math.isfinite(p[value_key])),
+        key=lambda p: p["timestamp"],
+    )
+    return [valid] if valid else []
 
 
 def presentation_axis_values(
@@ -256,8 +207,6 @@ def render_period_chart(
     axes = figure.subplots(row_count, 1, squeeze=False).flatten()
     figure.suptitle(request.title, color=foreground, fontsize=16, fontweight="bold")
     session_limit = max(200, 12_000 // max(1, len(data["sessions"])))
-    visual_gap_seconds = 300.0 if request.interpolation == "visual_only" else 60.0
-    line_styles = ["-", "--", ":", "-."]
     zone = ZoneInfo(request.timezone)
     power_values = [
         abs(point["active_power_w"])
@@ -272,21 +221,14 @@ def render_period_chart(
         temperature_axis = axes[group_index] if group else None
         power_axis = temperature_axis.twinx() if temperature_axis is not None else axes[group_index]
         axes[group_index].set_facecolor(background)
-        for session_index, session in enumerate(data["sessions"]):
+        for session in data["sessions"]:
             session_id = session["id"]
             session_origin = datetime.fromisoformat(session["started_at"])
             if request.include_power:
                 power_points = [
                     point for point in data["electrical"] if point["session_id"] == session_id
                 ]
-                for segment_index, segment in enumerate(
-                    _segments(
-                        power_points,
-                        stream_gap_limit(power_points, session, "electrical"),
-                        "active_power_w",
-                        availability_boundaries(data, session_id),
-                    )
-                ):
+                for segment_index, segment in enumerate(_segments(power_points)):
                     segment = downsample_time_buckets(segment, ["active_power_w"], session_limit)
                     power_axis.plot(
                         presentation_axis_values(segment, request.time_axis_mode, session_origin),
@@ -296,7 +238,7 @@ def render_period_chart(
                         marker=".",
                         markersize=2,
                         alpha=0.9,
-                        linestyle=line_styles[session_index % len(line_styles)],
+                        linestyle="-",
                         label=(
                             f"Potência ({power_unit})"
                             if single_session
@@ -305,7 +247,6 @@ def render_period_chart(
                         if segment_index == 0
                         else None,
                     )
-                draw_availability(power_axis, data, request, session, power_points, power_scale)
             if temperature_axis is not None:
                 temperature_points = [
                     point for point in data["temperatures"] if point["session_id"] == session_id
@@ -322,9 +263,7 @@ def render_period_chart(
                 ]
                 for channel in group:
                     key = f"channel_{channel}"
-                    for segment_index, segment in enumerate(
-                        _segments(flat, stream_gap_limit(flat, session, "thermal"), key)
-                    ):
+                    for segment_index, segment in enumerate(_segments(flat, key)):
                         segment = downsample_time_buckets(segment, [key], session_limit)
                         name = next(
                             (
@@ -343,7 +282,7 @@ def render_period_chart(
                             linewidth=1.05,
                             marker=".",
                             markersize=2,
-                            linestyle=line_styles[session_index % len(line_styles)],
+                            linestyle="-",
                             label=(
                                 f"T{channel} · {name}"
                                 if single_session
@@ -390,7 +329,9 @@ def render_period_chart(
         if len(channel_groups) > 1:
             power_axis.set_title(
                 f"Canais {group[0]}–{group[-1]}" if group else "Potência ativa",
-                color=foreground, fontsize=10, loc="right",
+                color=foreground,
+                fontsize=10,
+                loc="right",
             )
 
     if request.include_electrical_details:
@@ -402,7 +343,7 @@ def render_period_chart(
             ("current_a", "Corrente (A)", "#16A34A", secondary_axis),
             ("power_factor", "Fator de potência", "#D97706", secondary_axis),
         ]
-        for session_index, session in enumerate(data["sessions"]):
+        for session in data["sessions"]:
             points = [point for point in data["electrical"] if point["session_id"] == session["id"]]
             session_origin = datetime.fromisoformat(session["started_at"])
             points = downsample_time_buckets(
@@ -410,7 +351,7 @@ def render_period_chart(
             )
             for field, label, color, target_axis in electrical_fields:
                 candidates = [point for point in points if point.get(field) is not None]
-                for segment_index, segment in enumerate(_segments(candidates, visual_gap_seconds)):
+                for segment_index, segment in enumerate(_segments(candidates, field)):
                     target_axis.plot(
                         presentation_axis_values(segment, request.time_axis_mode, session_origin),
                         [point[field] for point in segment],
@@ -419,7 +360,7 @@ def render_period_chart(
                         else None,
                         color=color,
                         linewidth=1.1,
-                        linestyle=line_styles[session_index % len(line_styles)],
+                        linestyle="-",
                     )
         axis.set_title("Grandezas elétricas complementares", color=foreground, fontsize=10)
         axis.grid(True, color=grid, alpha=0.6, linewidth=0.55)
@@ -531,14 +472,7 @@ def render_executive_summary(
     }
     for session in data["sessions"]:
         points = [p for p in data["electrical"] if p["session_id"] == session["id"]]
-        for index, segment in enumerate(
-            _segments(
-                points,
-                stream_gap_limit(points, session, "electrical"),
-                "active_power_w",
-                availability_boundaries(data, session["id"]),
-            )
-        ):
+        for index, segment in enumerate(_segments(points)):
             reduced = downsample_time_buckets(segment, ["active_power_w"], 600)
             power_axis.plot(
                 presentation_axis_values(reduced, request.time_axis_mode, session_origins),
@@ -547,8 +481,6 @@ def render_executive_summary(
                 linewidth=2,
                 label="Potencia (W)" if index == 0 else None,
             )
-        if request.include_power:
-            draw_availability(power_axis, data, request, session, points)
     channel_items = [item for item in data["statistics"]["channels"] if item["count"]][:8]
     for item in channel_items:
         channel = item["channel"]
@@ -559,9 +491,7 @@ def render_executive_summary(
                 for point in data["temperatures"]
                 if point["session_id"] == session["id"]
             ]
-            for index, segment in enumerate(
-                _segments(points, stream_gap_limit(points, session, "thermal"), value_key)
-            ):
+            for index, segment in enumerate(_segments(points, value_key)):
                 reduced = downsample_time_buckets(segment, [value_key], 600)
                 axis.plot(
                     presentation_axis_values(reduced, request.time_axis_mode, session_origins),
@@ -754,13 +684,8 @@ def render_period_pdf(data: dict[str, Any], request: PeriodReportRequest) -> byt
                 escape(
                     request.description or "Relatório consolidado de medições térmicas e elétricas."
                 )
-                + (
-                    " Traço cinza em 0 W: referência visual de indisponibilidade "
-                    "confirmada do GPM; "
-                    "não é medição e não participa de energia, médias ou picos. "
-                    "O retorno liga à primeira leitura real posterior."
-                    if data.get("availability") and request.include_power else ""
-                ),
+                + " As linhas unem as medições disponíveis em seus horários reais."
+                " Consulte a cobertura por fonte.",
                 styles["BodyText"],
             ),
             Spacer(1, 6 * mm),
@@ -988,11 +913,11 @@ def render_period_pdf(data: dict[str, Any], request: PeriodReportRequest) -> byt
             PageBreak(),
             Paragraph("Séries temporais", styles["Section"]),
             Paragraph(
-                "As linhas são interrompidas em lacunas e nas fronteiras de sessão. "
+                "Cada linha conecta medições válidas da mesma sessão. "
                 "A redução de pontos afeta somente esta visualização. "
                 + (
                     "00:00 representa o início real comum da sessão; "
-                    "atrasos e lacunas permanecem visíveis. "
+                    "a cobertura temporal está nos indicadores técnicos. "
                     "timestamps e cadências originais permanecem inalterados."
                     if request.time_axis_mode == "synchronized"
                     else "O eixo usa o horário real registrado para cada leitura."
@@ -1168,6 +1093,14 @@ def render_period_pdf(data: dict[str, Any], request: PeriodReportRequest) -> byt
                 f"{_format_number(item.get('expected_interval_seconds'), ' s', 2)}; observado: "
                 f"{_format_number(item.get('observed_interval_seconds'), ' s', 2)}. "
             )
+            if "gap_count" in item:
+                text += (
+                    f"Lacunas: {item['gap_count']} "
+                    f"({_format_number(item['gap_seconds'], ' s', 1)} no total). "
+                    f"P95: {_format_number(item['p95_interval_seconds'], ' s', 2)}. "
+                    f"P99: {_format_number(item['p99_interval_seconds'], ' s', 2)}. "
+                    f"Maior intervalo: {_format_number(item['max_interval_seconds'], ' s', 2)}. "
+                )
             if item.get("frequency_reduced"):
                 text += (
                     "Frequência reduzida: as leituras existentes continuam válidas; "

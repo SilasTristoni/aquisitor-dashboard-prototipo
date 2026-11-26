@@ -76,12 +76,17 @@ async def flush_pending_samples(service: "AcquisitionService") -> None:
 async def pending_sample_persistence(service: "AcquisitionService") -> AsyncIterator[None]:
     async def run() -> None:
         while True:
-            await asyncio.sleep(FLUSH_INTERVAL_SECONDS)
+            try:
+                await asyncio.wait_for(service.writer_wakeup.wait(), FLUSH_INTERVAL_SECONDS)
+            except TimeoutError:
+                pass
+            service.writer_wakeup.clear()
             await flush_pending_samples(service)
 
     executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="thermopower-writer")
     service.writer_executor = executor
     service._writer_lock = asyncio.Lock()
+    service.writer_wakeup = asyncio.Event()
     task = asyncio.create_task(run(), name="pending-sample-persistence")
     try:
         yield

@@ -40,9 +40,16 @@ class AvailabilityObserver:
     def __init__(self, factory=SessionLocal):
         self.factory = factory
         self.owned = set()
+        self.initialized = False
 
     def tick(self, snapshots, now):
         """A snapshot is memory-only; storage faults cannot trigger physical recovery."""
+        if (
+            self.initialized
+            and not self.owned
+            and not any(confirmed_loss(s) for s in snapshots.values())
+        ):
+            return
         owned = set(self.owned)
         with bounded_pending_writes(), sample_write_session(self.factory) as db:
             active = list(
@@ -113,6 +120,7 @@ class AvailabilityObserver:
                         owned.add(row.id)
             db.commit()
         self.owned = owned
+        self.initialized = True
 
 
 def runtime_snapshots(service):

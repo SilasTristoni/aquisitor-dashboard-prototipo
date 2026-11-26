@@ -1,7 +1,7 @@
-import { AvailabilityOverlay, AvailabilityDetails } from "../components/AvailabilityOverlay";
-import { availabilitySegments, availabilityDomain, availabilityBreaks } from "../utils/availability";
+import { AvailabilityDetails } from "../components/AvailabilityOverlay";
+import { availabilityDomain } from "../utils/availability";
 import { useAvailability } from "../hooks/useAvailability";
-import { ReadingGapDetails } from "../components/ReadingGapMarkers";
+import { ReadingGapDetails, ReadingGapMarkers } from "../components/ReadingGapMarkers";
 import { chartSeriesRows } from "../utils/chartPresentation";
 import { sourcePresentation } from "../utils/sourcePresentation";
 import { CadenceNotice, hasSourceFailure } from "../components/CadenceNotice";
@@ -38,13 +38,15 @@ function elapsedLabel(timestamp: string | undefined, now: number) {
   return `há ${seconds.toFixed(1)} s`;
 }
 
-function hasRecentReading(status: RuntimeStatus | undefined, reading: Reading | undefined, now: number) {
+function hasRecentReading(status: RuntimeStatus | undefined, reading: Reading | undefined, now: number, role?: "thermal" | "electrical") {
   if (!status?.connected || status.reading === false || hasSourceFailure(status)
     || ["connecting", "recovering", "degraded"].includes(status.state)) return false;
-  const timestamps = [status.last_message_at,
-    status.latest_reading?.received_timestamp ?? status.latest_reading?.timestamp,
-    reading?.received_timestamp ?? reading?.timestamp]
-    .filter((value): value is string => Boolean(value)).map(parseUtcTimestamp).filter(Number.isFinite);
+  const timestamps = [reading, status.latest_reading].flatMap(sample => {
+    if (!sample) return [];
+    if (role === "electrical" && !Number.isFinite(sample.power_w)) return [];
+    if (role === "thermal" && !sample.temperatures_c?.some(value => Number.isFinite(value))) return [];
+    return [parseUtcTimestamp(sample.received_timestamp ?? sample.timestamp)];
+  }).filter(Number.isFinite);
   if (!timestamps.length) return false;
   const age = now - Math.max(...timestamps);
   // Presentation only: never changes scheduling, common-start or available actions.
@@ -116,14 +118,17 @@ export default function DashboardPage() {
   const visibleReadings = useMemo(() => {
     const source = (visualPaused ? visualSnapshot : readings).filter((reading) =>
       [electricalDeviceId, temperatureDeviceId].includes(reading.device_id)
-      && (!activeSession || reading.session_id === activeSession.id));
+      && (reading.session_id ?? null) === (activeSession?.id ?? finishedSessionId ?? null));
     if (!windowSeconds) return source;
     const cutoff = Date.now() - windowSeconds * 1000;
     return source.filter((reading) => parseUtcTimestamp(reading.received_timestamp ?? reading.timestamp) >= cutoff);
-  }, [readings, visualPaused, visualSnapshot, windowSeconds, electricalDeviceId, temperatureDeviceId, activeSession]);
+  }, [readings, visualPaused, visualSnapshot, windowSeconds, electricalDeviceId, temperatureDeviceId, activeSession, finishedSessionId]);
+  const electricalMs = statuses[electricalDeviceId]?.expected_interval_ms;
+  const thermalMs = statuses[temperatureDeviceId]?.expected_interval_ms;
+  const thermalLimitMs = devices.find(device => device.id === temperatureDeviceId)?.protocol === "wh_xl32_modbus" ? Math.max(1300, thermalMs ?? 1000) : thermalMs;
   const combined = useMemo(
-    () => buildCombinedView(visibleReadings, timeAxisMode, activeSession?.started_at),
-    [activeSession?.started_at, visibleReadings, timeAxisMode],
+    () => buildCombinedView(visibleReadings, timeAxisMode, activeSession?.started_at, electricalMs, thermalLimitMs),
+    [activeSession?.started_at, visibleReadings, timeAxisMode, electricalMs, thermalLimitMs],
   );
   const latestTemperature = combined.latestTemperature ?? statuses[temperatureDeviceId]?.latest_reading;
   const latestElectrical = combined.latestElectrical ?? statuses[electricalDeviceId]?.latest_reading;
@@ -131,10 +136,10 @@ export default function DashboardPage() {
   const chartOrigin = activeSession?.started_at ? parseUtcTimestamp(activeSession.started_at) : Math.min(...visibleReadings.map(reading => parseUtcTimestamp(reading.received_timestamp ?? reading.timestamp)));
   const eventAxis = (time: number) => timeAxisMode === "real" ? time : (time - chartOrigin) / 1000;
   const availabilityTime = (timestamp: string) => eventAxis(parseUtcTimestamp(timestamp));
-  const overlays = availabilitySegments(availability, combined.chartData, "power", availabilityTime, windowSeconds ? eventAxis(now - windowSeconds * 1000) : -Infinity);
-  const electricalSegments = [chartSeriesRows(availabilityBreaks(combined.chartData, availability, "power", availabilityTime), "power")];
+
+  const electricalSegments = [chartSeriesRows(combined.chartData, "power")];
   const thermalSegments = [combined.chartData.filter(row => row.thermalTimestamp)];
-  const chartDomain = availabilityDomain(combined.chartData, overlays);
+  const chartDomain = availabilityDomain(combined.chartData);
 
   const thermalCurrent = sourcePresentation(statuses[temperatureDeviceId], latestTemperature, activeSession?.status === "paused", now).current;
   const powerPeak = seriesPeak(combined.chartData, ["power"]);
@@ -151,7 +156,7 @@ export default function DashboardPage() {
   const selectedIds = [...new Set([electricalDeviceId, temperatureDeviceId].filter(Boolean))];
   const allConnected = selectedIds.length > 0 && selectedIds.every((id) => statuses[id]?.connected && statuses[id]?.state !== "error");
   const allReadingRecently = allConnected && selectedIds.every((id) => hasRecentReading(
-    statuses[id], id === electricalDeviceId ? latestElectrical : latestTemperature, now,
+    statuses[id], id === electricalDeviceId ? latestElectrical : latestTemperature, now, id === electricalDeviceId ? "electrical" : "thermal",
   ));
   const channelLabel = (channel: number) => {
     const configured = channelConfigurations.find((item) => item.channel === channel)?.name?.trim();
@@ -260,7 +265,7 @@ export default function DashboardPage() {
     {error && <ErrorNotice message={error} retry={allConnected ? start : connectAll} />}
     <CadenceNotice status={statuses[temperatureDeviceId]} />
     <div className="combined-source-status">{statusCard("GPM-8213", electricalDevice, latestElectrical)}{statusCard(temperatureDevice?.protocol === "wh_xl32_modbus" ? "WH-XL-32" : "AT4532", temperatureDevice, latestTemperature)}
-      <div className="source-status session-source-status"><span className="device-orb connected">{connection === "connected" ? <Wifi /> : <WifiOff />}</span><div><span>ESTADO DO ENSAIO</span><strong>{busy && operation === "start" ? "Sincronizando fontes…" : activeSession?.status === "running" ? "Ensaio em andamento" : activeSession?.status === "paused" ? "Ensaio pausado" : finishedSessionId ? "Ensaio finalizado" : allConnected ? (allReadingRecently ? "Fontes prontas" : "Fontes conectadas · aguardando leituras recentes") : "Aguardando conexão"}</strong><small>{activeSession ? formatDuration((now - parseUtcTimestamp(activeSession.started_at)) / 1000) : "Inicie um ensaio para gravar as leituras."}</small><small>{connection === "connected" ? "Atualização ao vivo conectada" : "Reconectando atualização ao vivo"}</small></div></div>
+      <div className="source-status session-source-status"><span className="device-orb connected">{connection === "connected" ? <Wifi /> : <WifiOff />}</span><div><span>ESTADO DO ENSAIO</span><strong>{busy && operation === "start" ? "Sincronizando fontes…" : activeSession?.status === "running" ? "Ensaio em andamento" : activeSession?.status === "paused" ? "Ensaio pausado" : finishedSessionId ? "Ensaio finalizado" : allConnected ? (allReadingRecently ? "Fontes prontas" : "Aguardando leitura recente: " + selectedIds.filter(id => !hasRecentReading(statuses[id], id === electricalDeviceId ? latestElectrical : latestTemperature, now, id === electricalDeviceId ? "electrical" : "thermal")).map(id => id === electricalDeviceId ? "fonte elétrica" : "fonte térmica").join(" e ")) : "Aguardando conexão"}</strong><small>{activeSession ? formatDuration((now - parseUtcTimestamp(activeSession.started_at)) / 1000) : "Inicie um ensaio para gravar as leituras."}</small><small>{connection === "connected" ? "Atualização ao vivo conectada" : "Reconectando atualização ao vivo"}</small></div></div>
     </div>
     {lastAlert && <div className="notice warning"><AlertTriangle /><div><strong>Novo alerta crítico</strong><span>{lastAlert.metric === "power" ? "Potência" : `Termopar CH${String(lastAlert.channel).padStart(2, "0")}`} atingiu {lastAlert.measured_value.toFixed(1)}.</span></div></div>}
     <div className="metrics-grid six operator-kpis">
@@ -279,7 +284,7 @@ export default function DashboardPage() {
     <Panel title="Potência e temperatura na mesma janela" kicker={timeAxisMode === "synchronized" ? "LINHA DO TEMPO COMUM DA SESSÃO" : "HORÁRIOS REAIS DAS LEITURAS"} actions={<div className="chart-actions"><div className="axis-mode-toggle" aria-label="Modo do eixo de tempo"><button className={timeAxisMode === "synchronized" ? "active" : ""} onClick={() => setTimeAxisMode("synchronized")}>Início da sessão</button><button className={timeAxisMode === "real" ? "active" : ""} onClick={() => setTimeAxisMode("real")}>Horário real</button></div><button onClick={toggleVisualPause}>{visualPaused ? <Play /> : <Pause />} {visualPaused ? "Retomar" : "Pausar visual"}</button></div>}>
       <SeriesControls series={chartSeries} hidden={hiddenSeries} onChange={setHiddenSeries} />
       {!thermalCurrent && latestTemperature && <p className="hint">Fonte térmica sem leitura atual. Valores do mapa são referências históricas; nenhum canal é convertido em 0 °C.</p>}
-      <div className="chart-container combined-chart"><ResponsiveContainer width="100%" height="100%"><LineChart data={combined.chartData}><CartesianGrid strokeDasharray="3 3" vertical={false} /><XAxis dataKey="axisValue" type="number" domain={chartDomain} minTickGap={35} tickFormatter={(value) => formatTimeAxis(Number(value), timeAxisMode)} /><YAxis includeHidden tickFormatter={formatMeasureAxis} domain={paddedDomain} yAxisId="temperature" width={58} unit=" °C" /><YAxis includeHidden tickFormatter={formatMeasureAxis} domain={paddedDomain} yAxisId="power" orientation="right" width={58} unit=" W" /><Tooltip cursor={{ stroke: "#64748b", strokeDasharray: "4 4" }} content={<MeasurementTooltip rows={combined.chartData} series={chartSeries.filter((item) => !hiddenSeries.includes(item.key))} formatTime={(value) => formatTimeAxis(value, timeAxisMode)} />} />{electricalSegments.map((segment, index) => <Line key={`power-${index}`} data={segment} yAxisId="power" type="linear" hide={hiddenSeries.includes("power")} dataKey="power" name="Potência ativa" stroke={POWER_COLOR} dot={{ r: 1.5, strokeWidth: 0, fill: POWER_COLOR }} strokeWidth={2.7} connectNulls={false} isAnimationActive={false} />)}{visibleTemperatureChannels.flatMap((channel) => thermalSegments.map((segment, index) => <Line data={chartSeriesRows(segment, `t${channel}`)} key={`${channel}-${index}`} yAxisId="temperature" type="linear" hide={hiddenSeries.includes(`t${channel}`)} dataKey={`t${channel}`} name={channelLabel(channel)} stroke={CHANNEL_COLORS[(channel - 1) % CHANNEL_COLORS.length]} dot={{ r: 1.5, strokeWidth: 0, fill: CHANNEL_COLORS[(channel - 1) % CHANNEL_COLORS.length] }} connectNulls={false} isAnimationActive={false} />))}{powerPeak && <ReferenceDot yAxisId="power" x={powerPeak.axisValue} y={powerPeak.value} r={4} fill={POWER_COLOR} />}{thermalPeak && <ReferenceDot yAxisId="temperature" x={thermalPeak.axisValue} y={thermalPeak.value} r={4} fill="#D97706" />}<AvailabilityOverlay segments={overlays} hidden={hiddenSeries.includes("power")} /></LineChart></ResponsiveContainer></div><AvailabilityDetails intervals={availability} /><ReadingGapDetails gaps={combined.gaps} />
+      <div className="chart-container combined-chart"><ResponsiveContainer width="100%" height="100%"><LineChart data={combined.chartData}><CartesianGrid strokeDasharray="3 3" vertical={false} /><XAxis dataKey="axisValue" type="number" domain={chartDomain} minTickGap={35} tickFormatter={(value) => formatTimeAxis(Number(value), timeAxisMode)} /><YAxis includeHidden tickFormatter={formatMeasureAxis} domain={paddedDomain} yAxisId="temperature" width={58} unit=" °C" /><YAxis includeHidden tickFormatter={formatMeasureAxis} domain={paddedDomain} yAxisId="power" orientation="right" width={58} unit=" W" /><Tooltip cursor={{ stroke: "#64748b", strokeDasharray: "4 4" }} content={<MeasurementTooltip rows={combined.chartData} series={chartSeries.filter((item) => !hiddenSeries.includes(item.key))} formatTime={(value) => formatTimeAxis(value, timeAxisMode)} />} />{electricalSegments.map((segment, index) => <Line key={`power-${index}`} data={segment} yAxisId="power" type="linear" hide={hiddenSeries.includes("power")} dataKey="power" name="Potência ativa" stroke={POWER_COLOR} dot={{ r: 1.5, strokeWidth: 0, fill: POWER_COLOR }} strokeWidth={2.7} connectNulls={false} isAnimationActive={false} />)}{visibleTemperatureChannels.flatMap((channel) => thermalSegments.map((segment, index) => <Line data={chartSeriesRows(segment, `t${channel}`)} key={`${channel}-${index}`} yAxisId="temperature" type="linear" hide={hiddenSeries.includes(`t${channel}`)} dataKey={`t${channel}`} name={channelLabel(channel)} stroke={CHANNEL_COLORS[(channel - 1) % CHANNEL_COLORS.length]} dot={{ r: 1.5, strokeWidth: 0, fill: CHANNEL_COLORS[(channel - 1) % CHANNEL_COLORS.length] }} connectNulls={false} isAnimationActive={false} />))}{powerPeak && <ReferenceDot yAxisId="power" x={powerPeak.axisValue} y={powerPeak.value} r={4} fill={POWER_COLOR} />}{thermalPeak && <ReferenceDot yAxisId="temperature" x={thermalPeak.axisValue} y={thermalPeak.value} r={4} fill="#D97706" />}<ReadingGapMarkers gaps={combined.gaps} axisTime={availabilityTime} intervals={availability} /></LineChart></ResponsiveContainer></div><AvailabilityDetails intervals={availability} /><ReadingGapDetails gaps={combined.gaps} />
       <p className="hint">O tempo decorrido usa o início real da sessão como marco comum. Cada fonte mantém seus próprios horários, leituras e cadência.</p>
     </Panel>
     <div className="dashboard-bottom"><Panel title="Mapa térmico dos 32 canais" kicker="LEITURA TÉRMICA MAIS RECENTE"><div className="heatmap">{Array.from({ length: 32 }, (_, index) => { const value = latestTemperature?.temperatures_c[index]; const quality = latestTemperature?.channel_quality?.[index] ?? (value == null ? "unavailable" : "good"); const level = value == null ? "missing" : value >= 80 ? "critical" : value >= 70 ? "warning" : "normal"; const reference = value != null ? " reference-channel" : ""; return <div key={index} className={`heat-cell ${level}${reference}`}><span>{channelLabel(index + 1)}</span><strong>{value == null ? "—" : `${value.toFixed(1)}°`}</strong><small>{value == null ? "Indisponivel" : !thermalCurrent ? "Referencia historica" : quality === "good" ? "Boa" : quality === "open_sensor" ? "Open" : "Indisponível"}</small></div>; })}</div></Panel><Panel title="Janela de visualização" kicker="CONTROLES"><div className="segmented">{windows.map((item) => <button className={windowSeconds === item.value ? "active" : ""} key={item.value} onClick={() => setWindowSeconds(item.value)}>{item.label}</button>)}</div><p className="hint">Cada fonte preserva seu timestamp original; nenhum valor ausente é convertido em zero.</p><p className="hint">Os canais com leitura válida são incluídos dinamicamente nas curvas e na legenda.</p></Panel></div>

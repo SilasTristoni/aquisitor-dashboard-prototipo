@@ -532,11 +532,29 @@ def update_device(
         metadata.update(preserved_at4532_metadata)
         if preserved_verification:
             metadata.update(preserved_verification)
+    if "acquisition_interval_s" in current_metadata:
+        metadata.setdefault("acquisition_interval_s", current_metadata["acquisition_interval_s"])
     device.metadata_json = metadata
     if payload.protocol == "at4532_serial":
         invalidate_stale_at4532_verification(device)
     db.commit()
     db.refresh(device)
+    return _device_dict(device)
+
+
+@router.patch("/devices/{device_id}/cadence/{seconds}")
+async def set_source_cadence(
+    device_id: int, seconds: int, db: Db, _: User = Depends(require_roles("admin"))
+) -> dict:
+    device = db.get(Device, device_id)
+    if not device:
+        raise HTTPException(404, "Equipamento não encontrado.")
+    if seconds not in (1, 2, 3, 5) or device.protocol not in {"wh_xl32_modbus", "gpm8213_serial"}:
+        raise HTTPException(422, "Intervalo ou equipamento incompatível.")
+    if device_id in acquisition_service.runtimes:
+        raise HTTPException(409, "Desconecte a fonte antes de alterar o intervalo.")
+    device.metadata_json = {**(device.metadata_json or {}), "acquisition_interval_s": seconds}
+    db.commit()
     return _device_dict(device)
 
 
@@ -1161,6 +1179,14 @@ async def _start_session(payload: SessionCreate, db: Db, user: User) -> SessionS
         user_id=user.id,
         status="running",
     )
+    session.metadata_json = {
+        **session.metadata_json,
+        "source_cadence_ms": {
+            str(device.id): (device.metadata_json or {}).get("acquisition_interval_s", 1) * 1000
+            for _, device in devices
+            if device.protocol in {"wh_xl32_modbus", "gpm8213_serial"}
+        },
+    }
     if common_origin is not None:
         session.started_at = common_origin
         session.metadata_json = {

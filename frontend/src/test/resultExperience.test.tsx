@@ -14,16 +14,17 @@ test("lacuna elétrica mantém zero real, timestamps e a curva térmica independ
   const gaps = observedGaps(electrical, "electrical");
   expect(gaps).toEqual([{ source: "electrical", after: at(2), before: at(30) }]);
   for (const mode of ["real", "synchronized"] as const) {
-    const rows = mergeIndependentSeries(electrical, thermal, mode, origin, gaps);
-    expect(rows.find(row => row.chartGap)).toMatchObject({ active_power_w: null, channel_25: 80 });
+    const rows = mergeIndependentSeries(electrical, thermal, mode, origin);
+    expect(rows).toHaveLength(5);
+    expect(rows.find(row => row.thermalTimestamp)).toMatchObject({ timestamp: at(16), channel_25: 80 });
     expect(rows[0].active_power_w).toBe(0);
-    expect(rows.filter(row => !row.chartGap).map(row => row.electricalTimestamp)).toEqual(electrical.map(point => point.timestamp));
+    expect(rows.filter(row => row.electricalTimestamp).map(row => row.electricalTimestamp)).toEqual(electrical.map(point => point.timestamp));
   }
   expect(electrical).toEqual(snapshot);
 });
 
 test("lacuna de um termopar não apaga outro canal", () => {
-  const rows = mergeIndependentSeries([], [{ timestamp: at(0), channel_25: 1, channel_29: 2 }, { timestamp: at(10), channel_25: null, channel_29: 4 }, { timestamp: at(20), channel_25: 3, channel_29: 6 }], "synchronized", origin, [{ source: "thermal", after: at(0), before: at(20), keys: ["channel_25"] }]);
+  const rows = mergeIndependentSeries([], [{ timestamp: at(0), channel_25: 1, channel_29: 2 }, { timestamp: at(10), channel_25: null, channel_29: 4 }, { timestamp: at(20), channel_25: 3, channel_29: 6 }], "synchronized", origin);
   expect(rows[1]).toMatchObject({ channel_25: null, channel_29: 4 });
 });
 

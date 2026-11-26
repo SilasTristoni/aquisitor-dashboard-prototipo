@@ -3,9 +3,11 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
 from bisect import bisect_left
 from copy import copy
 from datetime import datetime
+from itertools import groupby
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -276,7 +278,9 @@ def _append_comparative(
     _finish_sheet(sheet)
 
 
-def _add_curve_chart(sheet: Any, channels: list[int], anchor: str, mode: str) -> None:
+def _add_curve_chart(
+    sheet: Any, channels: list[int], anchor: str, mode: str, multiple_sessions: bool = False
+) -> None:
     if sheet.max_row < 2:
         return
     # Each XY series contains only that source's actual observations, preserving gaps/Open.
@@ -292,38 +296,58 @@ def _add_curve_chart(sheet: Any, channels: list[int], anchor: str, mode: str) ->
     temperature_chart.height, temperature_chart.width = 11, 24
     power_chart = ScatterChart()
     thermal_values, power_values = [], []
-    for index, channel in enumerate([None, *channels]):
-        source_col, value_col = (3, 5) if channel is None else (4, 6 + channels.index(channel))
-        col = index * 2 + 1
-        label = "Pot\u00eancia (W)" if channel is None else f"T{channel}"
-        coordinates.cell(1, col, "Tempo")
-        coordinates.cell(1, col + 1, label)
-        count = 1
-        for row in sheet.iter_rows(min_row=2):
-            if row[source_col - 1].value is None:
-                continue
-            count += 1
-            coordinates.cell(count, col, row[1].value)
-            value = row[value_col - 1].value
-            coordinates.cell(count, col + 1, value)
-            if isinstance(value, float | int):
+    # comparative_rows emits each session consecutively in physical timestamp order.
+    # Keep separate XY ranges even when elapsed-time coordinates overlap across sessions.
+    fields = [None, *channels]
+    next_rows = [2] * len(fields)
+    for index, channel in enumerate(fields):
+        coordinates.cell(1, 2 * index + 1, "Tempo")
+        coordinates.cell(1, 2 * index + 2, "Potência (W)" if channel is None else f"T{channel}")
+    for session_id, rows in groupby(
+        sheet.iter_rows(min_row=2, values_only=True), key=lambda r: r[0]
+    ):
+        first_rows = next_rows.copy()
+        for row in rows:
+            for index, channel in enumerate(fields):
+                value = row[4 + index]
+                timestamp = row[2 if channel is None else 3]
+                if (
+                    timestamp is None
+                    or not isinstance(value, float | int)
+                    or not math.isfinite(value)
+                ):
+                    continue
+                col = 2 * index + 1
+                coordinates.cell(next_rows[index], col, row[1])
+                coordinates.cell(next_rows[index], col + 1, value)
+                next_rows[index] += 1
                 (power_values if channel is None else thermal_values).append(value)
-        if count < 2:
-            continue
-        series = Series(
-            Reference(coordinates, min_col=col + 1, min_row=2, max_row=count),
-            Reference(coordinates, min_col=col, min_row=2, max_row=count),
-            title=label,
-        )
-        color = (
-            POWER_COLOR if channel is None else CHANNEL_COLORS[(channel - 1) % len(CHANNEL_COLORS)]
-        )
-        series.graphicalProperties.line.solidFill = color.lstrip("#")
-        series.marker.symbol = "circle"
-        series.marker.size = 2
-        series.marker.graphicalProperties.solidFill = color.lstrip("#")
-        (power_chart if channel is None else temperature_chart).series.append(series)
-    temperature_chart.display_blanks = power_chart.display_blanks = "gap"
+        for index, channel in enumerate(fields):
+            start, end = first_rows[index], next_rows[index] - 1
+            if start > end:
+                continue
+            col = index * 2 + 1
+            label = coordinates.cell(1, col + 1).value
+            series = Series(
+                Reference(coordinates, min_col=col + 1, min_row=start, max_row=end),
+                Reference(coordinates, min_col=col, min_row=start, max_row=end),
+                title=f"{label} · sessão {session_id}" if multiple_sessions else label,
+            )
+            color = (
+                POWER_COLOR
+                if channel is None
+                else CHANNEL_COLORS[(channel - 1) % len(CHANNEL_COLORS)]
+            )
+            series.graphicalProperties.line.solidFill = color.lstrip("#")
+            series.smooth = False
+            series.marker.symbol = "circle"
+            series.marker.size = 2
+            series.marker.graphicalProperties.solidFill = color.lstrip("#")
+            (power_chart if channel is None else temperature_chart).series.append(series)
+    for chart in (temperature_chart, power_chart):
+        chart.scatterStyle = "lineMarker"
+        chart.visible_cells_only = False
+        chart.display_blanks = "span"
     temperature_chart.y_axis.scaling.min, temperature_chart.y_axis.scaling.max = padded_bounds(
         thermal_values
     )
@@ -420,7 +444,7 @@ def render_period_xlsx(data: dict[str, Any], request: PeriodReportRequest) -> by
     comparative = comparative_rows(data, request)
     curves = workbook.create_sheet("Curvas do Ensaio")
     _append_comparative(curves, comparative, channels, zone, request.time_axis_mode)
-    _add_curve_chart(curves, channels, "A4", request.time_axis_mode)
+    _add_curve_chart(curves, channels, "A4", request.time_axis_mode, len(data["sessions"]) > 1)
 
     stabilized = workbook.create_sheet("Análise Estabilizada")
     _append_synchronized(stabilized, synchronized, channels, zone)

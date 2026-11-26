@@ -103,7 +103,6 @@ async def test_idle_source_persists_buffer_within_flush_deadline(client, monkeyp
     service = AcquisitionService()
     runtime = DeviceRuntime(adapter=SilentAfterOneReading(), session_id=ids[0])
     service.runtimes[device_id] = runtime
-    monkeypatch.setattr(service, "_evaluate_alerts", AsyncMock())
     monkeypatch.setattr(service, "_publish_reading", AsyncMock())
     task = asyncio.create_task(service._read_loop(device_id, runtime))
     try:
