@@ -1,0 +1,7 @@
+pywin32==312
+pyinstaller==6.15.0
+pyserial==3.5
+httpx==0.28.1
+pydantic-settings==2.10.1
+email-validator==2.2.0
+tzdata

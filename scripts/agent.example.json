@@ -1,0 +1,8 @@
+{
+  "server": "https://thermopower.example.org",
+  "uid": "SUBSTITUA-PELO-UUID",
+  "token": "SUBSTITUA-PELO-TOKEN",
+  "equipment": "Piloto-01",
+  "protocol": "simulator",
+  "interval_ms": 1000
+}
