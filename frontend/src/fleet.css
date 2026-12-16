@@ -1,0 +1,157 @@
+.fleet header,
+.fleet-row,
+.fleet form,
+.fleet button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.fleet header {
+  background: var(--navy);
+  color: white;
+  padding: 16px 5%;
+}
+.fleet header strong,
+.fleet h1,
+.fleet h2,
+.fleet-row strong {
+  margin-right: auto;
+}
+.fleet-body {
+  width: min(1200px, 94%);
+  margin: 24px auto;
+}
+.fleet h1 {
+  font-size: 26px;
+}
+.fleet h2 {
+  font-size: 19px;
+}
+.fleet section,
+.fleet details {
+  background: white;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 18px;
+  margin: 14px 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.fleet .fleet-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(350px, 100%), 1fr));
+  gap: 14px;
+}
+.fleet-grid section {
+  margin: 0;
+}
+.fleet section details {
+  padding: 8px 0;
+  border: 0;
+  margin: 8px 0 0;
+}
+.fleet summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.fleet button,
+.fleet input,
+.fleet select {
+  max-width: 100%;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: white;
+  border: 1px solid #ced9ec;
+  color: var(--navy);
+  font: inherit;
+}
+.fleet button {
+  cursor: pointer;
+  color: var(--primary-dark);
+  font-weight: 600;
+}
+.fleet button.primary {
+  background: var(--primary);
+  color: white;
+}
+.fleet button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.fleet form {
+  margin: 12px 0;
+}
+.fleet input[type="number"] {
+  width: 80px;
+}
+.fleet .fleet-run {
+  width: 100%;
+  justify-content: space-between;
+  margin-top: 6px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.fleet p,
+.fleet span {
+  font-size: 14px;
+}
+.fleet p {
+  color: #556580;
+}
+.fleet .fleet-on {
+  color: #09704a;
+}
+.fleet [role="alert"] {
+  color: #ac233d;
+}
+.fleet button:hover {
+  box-shadow: 0 0 0 2px #cadaff;
+}
+
+.fleet form,
+.fleet select,
+.fleet input,
+.fleet label {
+  width: auto;
+  min-width: 0;
+}
+.fleet .fleet-row > select {
+  max-width: min(100%, 300px);
+}
+.fleet .fleet-row > form {
+  margin: 0;
+}
+.fleet-grid section > form input {
+  width: min(100%, 280px);
+}
+.fleet section h3 {
+  margin: 8px 0;
+}
+.fleet section p {
+  margin: 8px 0;
+}
+.fleet .fleet-grid section details {
+  margin-bottom: 0;
+}
+.fleet section {
+  padding: 15px 18px;
+}
+@media (max-width: 650px) {
+  .fleet header {
+    padding: 12px;
+  }
+  .fleet h1 {
+    width: 100%;
+    margin: 0;
+  }
+  .fleet-row {
+    gap: 8px;
+  }
+  .fleet section {
+    padding: 12px;
+  }
+  .fleet button {
+    padding: 8px;
+  }
+}
