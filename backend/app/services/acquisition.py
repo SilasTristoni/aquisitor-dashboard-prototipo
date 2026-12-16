@@ -22,6 +22,7 @@ from app.adapters import (
     SerialJsonAdapter,
     SimulatorAdapter,
 )
+from app.adapters.cadence import SessionCadence
 from app.adapters.transports import SerialTransportError
 from app.core.config import get_settings
 from app.core.database import SessionLocal
@@ -71,6 +72,10 @@ class DeviceRuntime:
     source_role: str = "combined"
     task: asyncio.Task | None = None
     session_id: int | None = None
+    accepted_count: int = 0
+    idle_interval_ms: int | None = None
+    queue_peak: int = 0
+    queue_limit_hits: int = 0
     paused: bool = False
     buffer: list[DeviceReading] = field(default_factory=list)
     capture_to_commit_ms: float | None = None
@@ -108,6 +113,27 @@ class AcquisitionService:
         self.session_start_lock = asyncio.Lock()
         self.common_start_diagnostic: dict = {}
         self._preparations: dict[int, dict] = {}
+        self.start_intervals: dict[int, int] = {}
+
+    @staticmethod
+    def set_interval(runtime: DeviceRuntime, milliseconds: int | None) -> None:
+        if isinstance(runtime.adapter, SessionCadence) and milliseconds is not None:
+            if runtime.idle_interval_ms is None:
+                runtime.idle_interval_ms = round(runtime.adapter.expected_interval_seconds * 1000)
+            runtime.adapter.set_session_interval(milliseconds)
+
+    def prepare_interval(self, device_id: int, milliseconds: int) -> None:
+        self.start_intervals[device_id] = milliseconds
+        runtime = self.runtimes.get(device_id)
+        if runtime and runtime.session_id is None:
+            self.set_interval(runtime, milliseconds)
+
+    def finish_interval_preparation(self, device_ids: list[int]) -> None:
+        for device_id in device_ids:
+            if self.start_intervals.pop(device_id, None) is not None:
+                runtime = self.runtimes.get(device_id)
+                if runtime and runtime.session_id is None:
+                    self.set_interval(runtime, runtime.idle_interval_ms)
 
     async def prepare_common_start(
         self,
@@ -145,7 +171,8 @@ class AcquisitionService:
         }
         next_log = 0.0
         try:
-            async with asyncio.timeout(timeout_seconds):
+            longest_ms = max((self.start_intervals.get(i, 0) for i in device_ids), default=0)
+            async with asyncio.timeout(timeout_seconds + longest_ms / 1000):
                 for device_id in device_ids:
                     runtime = self.runtimes.get(device_id)
                     if not runtime or not runtime.task or runtime.task.done():
@@ -261,16 +288,26 @@ class AcquisitionService:
             runtime.session_id = session_id
             runtime.paused = False
             runtime.persisted_count = 0
+            runtime.queue_limit_hits = 0
+            runtime.accepted_count = len(readings)
+            runtime.queue_peak = len(readings)
             runtime.buffer.extend(readings)
             runtime.pending_start = None
             self._preparations.pop(device_id, None)
             captured.append((device_id, runtime, readings))
         try:
             for device_id, runtime, readings in captured:
-                await self._flush(device_id, runtime)
                 for reading in readings:
                     await self._publish_reading(device_id, runtime, reading)
                 runtime.initial_publication.set()
+            for device_id, runtime, _ in captured:
+                try:
+                    await self._flush(device_id, runtime)
+                except STORAGE_ERRORS:
+                    if self.writer_executor is None:
+                        raise
+                    # The session is already durable. Keep its first batch for the writer.
+                    self.writer_wakeup.set()
         finally:
             for _, runtime, _ in captured:
                 runtime.initial_publication.set()
@@ -574,6 +611,7 @@ class AcquisitionService:
             protocol=device.protocol,
             source_role=source_role,
         )
+        self.set_interval(runtime, self.start_intervals.get(device_id))
         with SessionLocal() as db:
             active_session = db.scalar(
                 select(MeasurementSession)
@@ -587,6 +625,8 @@ class AcquisitionService:
                 )
             )
             if active_session:
+                cadences = (active_session.metadata_json or {}).get("source_cadence_ms", {})
+                self.set_interval(runtime, cadences.get(str(device_id)))
                 runtime.session_id = active_session.id
                 runtime.paused = active_session.status == "paused"
                 sample_model = (
@@ -603,6 +643,7 @@ class AcquisitionService:
                     )
                     or 0
                 )
+        runtime.accepted_count = runtime.persisted_count
         if preparation := self._preparations.get(device_id):
             runtime.pending_start = preparation["buffer"]
         self.runtimes[device_id] = runtime
@@ -881,11 +922,18 @@ class AcquisitionService:
         runtime = self.runtimes[device_id]
         if runtime.session_id != session_id:
             with SessionLocal() as db:
+                session = db.get(MeasurementSession, session_id)
+                if session:
+                    cadences = (session.metadata_json or {}).get("source_cadence_ms", {})
+                    self.set_interval(runtime, cadences.get(str(device_id)))
+                runtime.queue_limit_hits = 0
+                runtime.queue_peak = len(runtime.buffer)
                 runtime.persisted_count = max(
                     db.scalar(select(func.max(model.sequence)).where(
                         model.session_id == session_id, model.device_id == device_id,
                     )) or 0 for model in (ElectricalSample, TemperatureSample)
                 )
+            runtime.accepted_count = runtime.persisted_count + len(runtime.buffer)
         runtime.session_id = session_id
         runtime.paused = False
         await websocket_hub.publish(
@@ -918,6 +966,7 @@ class AcquisitionService:
                 runtime.paused = previous_paused
                 raise
             runtime.session_id = None
+            self.set_interval(runtime, runtime.idle_interval_ms)
             runtime.paused = False
 
     async def configure_simulator(self, device_id: int, config: SimulatorConfigInput) -> dict:
@@ -933,6 +982,19 @@ class AcquisitionService:
             raise ValueError("Simulador deve estar conectado")
         runtime.adapter.apply_scenario(scenario)
         return {"scenario": scenario, "config": runtime.adapter.config.model_dump()}
+
+    def _storage_blocks_reader(self, runtime: DeviceRuntime) -> bool:
+        if self.writer_executor is not None and len(runtime.buffer) >= self.queue_capacity:
+            return True
+        fault = runtime.storage_fault
+        return bool(fault and (
+            self.writer_executor is None or fault["code"] != "storage_busy"
+            or fault["automatic_retry_exhausted"]
+        ))
+
+    @property
+    def queue_capacity(self) -> int:
+        return max(4, settings.measurement_batch_size * 4)
 
     async def status(self, device_id: int) -> dict:
         runtime = self.runtimes.get(device_id)
@@ -960,8 +1022,9 @@ class AcquisitionService:
             if runtime.latest
             else 0
         )
+        blocked_by_storage = self._storage_blocks_reader(runtime)
         runtime_failed = bool(
-            runtime.storage_fault
+            (runtime.storage_fault and blocked_by_storage)
             or runtime.last_error
             or (runtime.task and runtime.task.done() and not runtime.task.cancelled())
         )
@@ -983,6 +1046,11 @@ class AcquisitionService:
             "observed_interval_ms": observed,
             "cadence_degraded": len(intervals) >= 4 and observed > expected * 1.5,
             "pipeline": {
+                "accepted_count": runtime.accepted_count,
+                "queue_peak": runtime.queue_peak,
+                "queue_limit_hits": runtime.queue_limit_hits,
+                "queue_capacity": self.queue_capacity,
+                "backpressure": blocked_by_storage,
                 "last_commit_ms": runtime.persist_ms,
                 "last_writer_wait_ms": runtime.writer_wait_ms,
                 "last_commit_at": runtime.last_commit_at.isoformat()
@@ -1022,7 +1090,7 @@ class AcquisitionService:
             "latest_reading": latest,
             "last_error": (
                 runtime.storage_fault["message"]
-                if runtime.storage_fault
+                if runtime.storage_fault and blocked_by_storage
                 else runtime.last_error or (recovery or {}).get("message")
             ),
             "storage": runtime.storage_fault,
@@ -1036,7 +1104,8 @@ class AcquisitionService:
     async def all_statuses(self) -> list[dict]:
         return [await self.status(device_id) for device_id in self.runtimes]
 
-    async def integration_snapshot(self) -> dict:
+    @staticmethod
+    def _configured_physical_devices() -> list[dict]:
         with SessionLocal() as db:
             devices = list(
                 db.scalars(
@@ -1046,7 +1115,7 @@ class AcquisitionService:
                     )
                 )
             )
-            configured = [
+            return [
                 {
                     "id": device.id,
                     "name": device.name,
@@ -1056,6 +1125,9 @@ class AcquisitionService:
                 }
                 for device in devices
             ]
+
+    async def integration_snapshot(self) -> dict:
+        configured = await asyncio.to_thread(self._configured_physical_devices)
         statuses = []
         for device in configured:
             status = await self.status(device["id"])
@@ -1175,7 +1247,9 @@ class AcquisitionService:
                 if runtime.pending_start is not None:
                     self._capture_prepared(device_id, reading)
                 if runtime.session_id and not runtime.paused:
+                    runtime.accepted_count += 1
                     runtime.buffer.append(reading)
+                    runtime.queue_peak = max(runtime.queue_peak, len(runtime.buffer))
                     if self.writer_executor is not None:
                         if len(runtime.buffer) >= settings.measurement_batch_size:
                             self.writer_wakeup.set()
@@ -1194,10 +1268,9 @@ class AcquisitionService:
                         await runtime.initial_publication.wait()
                     await self._publish_reading(device_id, runtime, reading)
                 # Apply backpressure only at an actual fault or bounded high-water mark.
-                while runtime.storage_fault or (
-                    self.writer_executor is not None
-                    and len(runtime.buffer) >= max(4, settings.measurement_batch_size * 4)
-                ):
+                if len(runtime.buffer) >= self.queue_capacity:
+                    runtime.queue_limit_hits += 1
+                while self._storage_blocks_reader(runtime):
                     await asyncio.sleep(0.05)
 
         except asyncio.CancelledError:

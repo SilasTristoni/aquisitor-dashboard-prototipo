@@ -147,16 +147,41 @@ def _apply_migrations(runtime: Path) -> None:
 
 
 def _validate_portable_database(path: Path) -> None:
-    import sqlite3
-    from contextlib import closing
+    from app.core.portable_database import validate_portable_database
 
-    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-        revision = db.execute("SELECT version_num FROM alembic_version").fetchall()
-        tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master")}
-        if revision not in ([("0014_source_availability",)], [("0015_session_recovery",)]):
-            raise RuntimeError("A base selecionada deve ser uma cópia ThermoPower R5 ou R6/R7.")
-        if not {"measurement_sessions", "devices", "users", "temperature_samples"} <= tables:
-            raise RuntimeError("Banco portátil incompleto. Verifique a origem da cópia.")
+    validate_portable_database(path)
+
+
+def _prepare_database(runtime: Path, application: Path) -> None:
+    from contextlib import ExitStack
+
+    from sqlalchemy import URL, create_engine
+
+    from app.core.portable_database import StartupError, storage_message
+    from app.services.instance_guard import InstanceGuard
+
+    with ExitStack() as stack:
+        if os.environ.get("THERMOPOWER_PORTABLE_EXISTING") == "1":
+            path = (application / "data" / "thermopower.db").resolve()
+            engine = create_engine(URL.create("sqlite", database=str(path)))
+            stack.callback(engine.dispose)
+            guard = InstanceGuard(engine)
+            try:
+                guard.acquire()
+            except RuntimeError as exc:
+                raise StartupError(str(exc)) from exc
+            stack.callback(guard.release)
+            _validate_portable_database(path)
+            os.environ["THERMOPOWER_DATABASE_URL"] = f"sqlite:///{path.as_posix()}"
+        _configure_environment(runtime, application)
+        try:
+            _apply_migrations(runtime)
+        except Exception as exc:
+            cause = getattr(exc, "orig", exc)
+            detail = storage_message(cause) if isinstance(cause, OSError) or hasattr(
+                cause, "sqlite_errorcode"
+            ) else "Consulte o log e verifique o backup pré-migration."
+            raise StartupError("Falha na atualização do banco. " + detail) from exc
 
 
 def main() -> None:
@@ -201,10 +226,8 @@ def main() -> None:
         finally:
             _release_single_instance()
         return
-    if os.environ.get("THERMOPOWER_PORTABLE_EXISTING") == "1":
-        _validate_portable_database(application / "data" / "thermopower.db")
-    _configure_environment(runtime, application)
-    _apply_migrations(runtime)
+    _configure_file_logging(runtime, application)
+    _prepare_database(runtime, application)
     # Alembic's logging configuration may replace root handlers while applying migrations.
     _configure_file_logging(runtime, application)
     port = _free_port()
@@ -231,23 +254,44 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
-    except Exception:
-        application = _application_directory()
+    except Exception as exc:
         from app.core.observability import configure_logging, new_correlation_id
+        from app.core.portable_database import StartupError, storage_message
 
-        configure_logging(application / "logs")
+        crash_log = None
+        try:
+            directory = _application_directory() / "logs"
+            configure_logging(directory)
+            crash_log = directory / "errors.log"
+        except OSError:
+            import tempfile
+
+            directory = Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir())
+            directory = directory / "ThermoPower Monitor" / "startup-logs"
+            try:
+                configure_logging(directory)
+                crash_log = directory / "errors.log"
+            except OSError:
+                pass  # The operator still receives the cause when both volumes are unwritable.
+        if isinstance(exc, StartupError):
+            message = str(exc)
+        elif isinstance(exc, OSError):
+            message = storage_message(exc)
+        else:
+            message = "Não foi possível iniciar o ThermoPower Monitor."
         code = new_correlation_id()
-        logging.getLogger(__name__).exception(
-            "Launcher failed", extra={"correlation_id": code, "error_code": code}
+        logging.getLogger(__name__).error(
+            "Launcher failed: %s", message, exc_info=exc.__cause__ or exc,
+            extra={"correlation_id": code, "error_code": code}
         )
-        crash_log = application / "logs" / "errors.log"
+        location = str(crash_log) if crash_log else "armazenamento indisponível para o log"
         if os.environ.get("THERMOPOWER_NO_BROWSER", "").casefold() not in {"1", "true", "yes"}:
             import ctypes
 
             ctypes.windll.user32.MessageBoxW(
                 0,
-                "Não foi possível iniciar o ThermoPower Monitor.\n"
-                f"Código: {code}\n\nLog: {crash_log}",
+                f"{message}\n"
+                f"Código: {code}\n\nLog: {location}",
                 "ThermoPower Monitor",
                 0x10,
             )

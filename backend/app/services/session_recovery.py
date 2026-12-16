@@ -214,7 +214,14 @@ class RecoveryService:
                 db.commit()
         self.storage = result
 
+    def _checkpoint(self, active):
+        if active:
+            self.heartbeat()
+        self.check_storage()
+
     async def monitor(self, acquisition):
+        last_checkpoint = 0.0
+        loop = asyncio.get_running_loop()
         while True:
             await asyncio.sleep(5)
             try:
@@ -236,9 +243,25 @@ class RecoveryService:
                 # An idle supervisor must not compete with report/maintenance transactions
                 # or borrow extra SQLite connections. Ownership is the OS/advisory lock,
                 # never a heartbeat timeout. Checkpoint only attached acquisitions.
-                if any(runtime.session_id is not None for runtime in acquisition.runtimes.values()):
-                    self.heartbeat()
-                self.check_storage()
+                active = any(r.session_id is not None for r in acquisition.runtimes.values())
+                checkpoint_due = active and loop.time() - last_checkpoint >= 15
+                if (not checkpoint_due and self.storage_checked_at
+                    and (datetime.now(UTC) - self.storage_checked_at).total_seconds() < 30):
+                    continue
+                if not acquisition.runtimes:
+                    self.check_storage()
+                    continue
+                async with acquisition._writer_lock:
+                    work = asyncio.get_running_loop().run_in_executor(
+                        acquisition.writer_executor, self._checkpoint, checkpoint_due
+                    )
+                    try:
+                        await asyncio.shield(work)
+                        if checkpoint_due:
+                            last_checkpoint = loop.time()
+                    except asyncio.CancelledError:
+                        await work
+                        raise
             except Exception as exc:
                 logger.warning("Recovery checkpoint unavailable error=%s", type(exc).__name__)
                 self.storage = {

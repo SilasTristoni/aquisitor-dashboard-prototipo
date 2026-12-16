@@ -33,7 +33,7 @@ def run(command, log, env=None):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--gates", type=Path, required=True)
-    parser.add_argument("--revision", choices=["r2", "r4", "r5", "r6", "r7", "r7-hotfix1", "r7-hotfix2"])
+    parser.add_argument("--revision", choices=["r2", "r4", "r5", "r6", "r7", "r7-hotfix1", "r7-hotfix2", "r7-hotfix3", "r7-hotfix4", "r7-hotfix5"])
     args = parser.parse_args()
     gates = json.loads(args.gates.read_text(encoding="utf-8"))
     required = {
@@ -93,7 +93,7 @@ def main():
         "source_manifest_sha256": hashlib.sha256(manifest.encode()).hexdigest(),
         "physical_validation": "integrated_AT4532_GPM_pending_bench_validation",
     }
-    if args.revision in {"r7-hotfix1", "r7-hotfix2"}:
+    if args.revision in {"r7-hotfix1", "r7-hotfix2", "r7-hotfix3", "r7-hotfix4", "r7-hotfix5"}:
         metadata["physical_validation"] = "WH-XL-32_GPM_integrated_hotfix_pending_bench_validation"
     info = work / "build-info.json"
     info.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
@@ -145,7 +145,7 @@ def main():
             raise RuntimeError(
                 f"Required production/engineering module missing: {module}"
             )
-    if args.revision in {"r7", "r7-hotfix1", "r7-hotfix2"} and "app.adapters.wh_xl32" not in bundled.toc:
+    if args.revision in {"r7", "r7-hotfix1", "r7-hotfix2", "r7-hotfix3", "r7-hotfix4", "r7-hotfix5"} and "app.adapters.wh_xl32" not in bundled.toc:
         raise RuntimeError("WH-XL-32 driver missing")
     staging = work / "dist/ThermoPowerMonitor"
     if not (staging / "_internal/alembic/versions/0015_session_recovery.py").is_file():
@@ -165,9 +165,12 @@ def main():
         "r7": "INTEGRATED_R7_071.md",
         "r7-hotfix1": "R7_HOTFIX1.md",
         "r7-hotfix2": "R7_HOTFIX2.md",
+        "r7-hotfix3": "R7_HOTFIX3.md",
+        "r7-hotfix4": "R7_HOTFIX4.md",
+        "r7-hotfix5": "R7_HOTFIX5.md",
     }.get(args.revision, "INTEGRATED_CANDIDATE_071.md")
     shutil.copy2(ROOT / "docs" / readme, staging / "LEIA-ME.md")
-    if args.revision in {"r5", "r6", "r7", "r7-hotfix1", "r7-hotfix2"}:
+    if args.revision in {"r5", "r6", "r7", "r7-hotfix1", "r7-hotfix2", "r7-hotfix3", "r7-hotfix4", "r7-hotfix5"}:
         shutil.copytree(ROOT / "frontend/dist-portal", staging / "portal-viewer")
         shutil.copy2(
             staging / "portal-viewer/portal.html", staging / "portal-viewer/index.html"
@@ -176,17 +179,17 @@ def main():
         shutil.copy2(ROOT / "docs/INTEGRATED_R2_071.md", staging / "LEIA-ME-R2.md")
         shutil.copy2(ROOT / "docs/CORPORATE_IDENTITY_071.md", staging)
         shutil.copy2(ROOT / "docs/DEMO_INSTANCE_071.md", staging)
-    if args.revision in {"r7", "r7-hotfix1", "r7-hotfix2"}:
+    if args.revision in {"r7", "r7-hotfix1", "r7-hotfix2", "r7-hotfix3", "r7-hotfix4", "r7-hotfix5"}:
         for file in ("docs/WH_XL32_MODBUS.md", "docs/PORTABLE_WINDOWS.md",
                      "scripts/Iniciar-ThermoPower-R7.bat", "scripts/diagnose-wh-xl32.ps1"):
             shutil.copy2(ROOT / file, staging)
-    if args.revision in {"r6", "r7", "r7-hotfix1", "r7-hotfix2"}:
+    if args.revision in {"r6", "r7", "r7-hotfix1", "r7-hotfix2", "r7-hotfix3", "r7-hotfix4", "r7-hotfix5"}:
         shutil.copy2(ROOT / "docs/SESSION_RECOVERY_071.md", staging)
         shutil.copy2(ROOT / "docs/INTEGRATED_R5_071.md", staging)
-    if args.revision in {"r7-hotfix1", "r7-hotfix2"}:
+    if args.revision in {"r7-hotfix1", "r7-hotfix2", "r7-hotfix3", "r7-hotfix4", "r7-hotfix5"}:
         shutil.copy2(ROOT / "scripts/Criar-Atalho-ThermoPower.ps1", staging)
     shutil.copy2(ROOT / "build/user-guide.pdf", staging / "Manual do Usuario.pdf")
-    (staging / "SOURCE-SHA256.json").write_text(manifest, encoding="utf-8")
+    (staging / "SOURCE-SHA256.json").write_bytes(manifest.encode("utf-8"))
     (staging / "VALIDATION.json").write_text(
         json.dumps(gates["validation"], indent=2), encoding="utf-8"
     )

@@ -79,6 +79,9 @@ def runtime_snapshot(service, hub=None):
                 "paused": runtime.paused,
                 "sample_count": runtime.sample_count,
                 "persisted_count": runtime.persisted_count,
+                "accepted_count": runtime.accepted_count,
+                "queue_peak_since_attach": runtime.queue_peak,
+                "queue_limit_hits_since_attach": runtime.queue_limit_hits,
                 "buffered_measurements": len(runtime.buffer),
                 "pipeline": {
                     "last_commit_ms": runtime.persist_ms,

@@ -22,6 +22,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from app.adapters.base import DeviceAdapter, DeviceInformation, DeviceReading, DeviceStatus
+from app.adapters.cadence import SessionCadence
 from app.adapters.transports import (
     At4532SerialTransport,
     Gpm8213SerialTransport,
@@ -1852,7 +1853,7 @@ class At4532SerialAdapter(_DocumentedProtocolAdapter):
         return information
 
 
-class Gpm8213UsbSerialAdapter(_DocumentedProtocolAdapter):
+class Gpm8213UsbSerialAdapter(SessionCadence, _DocumentedProtocolAdapter):
     equipment = "GW Instek GPM-8213"
     manufacturer = "GW Instek"
     model = "GPM-8213"
@@ -1980,9 +1981,7 @@ class Gpm8213UsbSerialAdapter(_DocumentedProtocolAdapter):
                 self._read_count += 1
                 scheduled = actual + timedelta(seconds=self.expected_interval_seconds)
                 yield reading
-                remaining = self.expected_interval_seconds - (monotonic() - started)
-                if remaining > 0:
-                    await asyncio.sleep(remaining)
+                await self.wait_for_next_cycle(started)
         finally:
             self._reading = False
 

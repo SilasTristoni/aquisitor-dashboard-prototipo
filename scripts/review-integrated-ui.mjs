@@ -104,6 +104,13 @@ try {
           else if (apiPath === '/devices') payload = devices;
           else if (/\/devices\/\d+\/status$/.test(apiPath)) payload = status(Number(apiPath.split('/')[2]));
           else if (apiPath.endsWith('/channels')) payload = session.channels.map(c => ({ ...c, device_id: 1, sensor_type: 'K', unit: '°C', correction_offset: 0, display_order: c.channel }));
+          else if (scenario === 'compare' && apiPath === '/sessions') payload = paginated([1, 2].map(id => ({
+            ...session, id, name: 'Ensaio ' + id, operator: user.name,
+          })));
+          else if (scenario === 'compare' && apiPath === '/statistics/compare') payload = {
+            sessions: [1, 2].map(id => ({ session_id: id, power: { mean: 100 * id, max: 150 * id },
+              temperatures: { 25: { max: 50 + id } }, alert_count: 0 })),
+          };
           else if (apiPath === '/sessions' && route.request().method() === 'POST') {
             if (scenario === 'synchronizing') await startGate;
             active = true; payload = { ...session, started_at: started, status: 'running' };
@@ -201,6 +208,13 @@ try {
           await page.getByText('Mostrar detalhes técnicos').click();
           await page.getByText('Código: TP-EXP-A82F31', { exact: true }).waitFor();
         }
+        if (scenario === 'compare') {
+          await page.getByRole('checkbox').nth(0).check();
+          await page.getByRole('checkbox').nth(1).check();
+          await page.getByRole('button', { name: 'Comparar 2 sessões' }).click();
+          await page.locator('.recharts-bar-rectangle').first().waitFor();
+          assert.equal(await page.locator('.gap-hit, .gap-tooltip').count(), 0);
+        }
         if (scenario === 'period-report') {
           await page.getByRole('button', { name: 'Gerar prévia' }).click();
           await page.locator('.preview-chart').waitFor();
@@ -214,7 +228,7 @@ try {
           await page.getByRole('button', { name: 'Testar leitura', exact: true }).first().click();
           await page.getByText('O equipamento está atualmente em aquisição pelo ThermoPower.', { exact: false }).waitFor();
         }
-        if (scenario === 'degraded') await page.getByText('Frequência térmica reduzida', { exact: false }).first().waitFor();
+        if (scenario === 'degraded') assert.equal(await page.getByText(/frequência térmica reduzida|cadência térmica reduzida/i).count(), 0);
         if (path === '/' && connected && !process.env.UX_AVAILABILITY) await page.waitForFunction(() => [...document.querySelectorAll('path.recharts-line-curve')].some(p => (p.getAttribute('d')?.match(/L/g) ?? []).length >= 299));
         await page.evaluate(() => document.fonts.ready);
         // Finish Recharts measurements/animations before recording the rendered layout.
@@ -227,11 +241,25 @@ try {
             assert.equal((d.match(/M/g) || []).length, 1, 'one continuous path per physical series');
           }
           assert.equal(await page.locator('.availability-reference').count(), 0);
-          const hit = page.locator('.gap-hit').last();
-          await hit.hover({ force: true });
-          await page.getByRole('tooltip').filter({hasText:'Sem aquisição'}).waitFor();
-          await mkdir(output, { recursive: true });
-          await page.screenshot({path:resolve(output, `${physicalWidth}-${scenario}-tooltip.png`)});
+          assert.equal(await page.locator('.gap-hit, .gap-tooltip').count(), 0);
+          const plot = page.locator('.recharts-cartesian-grid').first();
+          await plot.scrollIntoViewIfNeeded();
+          const box = await plot.boundingBox();
+          assert.ok(box && box.width > 0);
+          const points = [...preview.series[0].electrical, ...preview.series[0].temperatures];
+          const times = points.map(point => Date.parse(point.timestamp));
+          const start = Math.min(...times), span = Math.max(...times) - start;
+          const gapFractions = (preview.series[0].gaps ?? []).map(gap =>
+            ((Date.parse(gap.after) + Date.parse(gap.before)) / 2 - start) / span);
+          assert.ok(gapFractions.length, 'fixture contains recorded reading gaps');
+          for (const fraction of gapFractions) {
+            await page.mouse.move(box.x + box.width * fraction, box.y + box.height * 0.45);
+            assert.equal(await page.locator('.gap-tooltip, .gap-hit').count(), 0);
+            assert.equal(await page.locator('.recharts-wrapper').getByText(/sem aquisição entre|causa não identificada/i).count(), 0);
+          }
+          await page.screenshot({path:resolve(output, physicalWidth+'-'+scenario+'-hover.png')});
+          await page.mouse.move(box.x + box.width * 0.1, box.y + box.height * 0.45);
+          await page.locator('.recharts-tooltip-wrapper:visible').first().waitFor();
           await page.mouse.move(0, 0);
         }
         if (process.env.UX_CHART_CHECKS && scenario === 'lost-sources') {

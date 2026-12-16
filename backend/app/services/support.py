@@ -172,6 +172,9 @@ def support_snapshot(
             "status": session.status,
             "started_at": session.started_at,
             "ended_at": session.ended_at,
+            "source_persistence": (session.metadata_json or {}).get("source_persistence"),
+            "sample_interval_ms": session.sample_interval_ms,
+            "source_cadence_ms": (session.metadata_json or {}).get("source_cadence_ms"),
             "electrical_samples": db.scalar(
                 select(func.count())
                 .select_from(ElectricalSample)

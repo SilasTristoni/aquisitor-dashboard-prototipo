@@ -29,18 +29,23 @@ def record_failure(runtime, device_id, exc):
     previous = runtime.storage_fault
     attempts = (previous or {}).get("attempts", 0) + 1
     exhausted = attempts >= MAX_AUTOMATIC_ATTEMPTS
+    code = fault_code(exc)
     runtime.storage_fault = {
-        "code": fault_code(exc),
+        "code": code,
         "since": (previous or {}).get("since", datetime.now(UTC).isoformat()),
         "attempts": attempts,
         "retry_at_monotonic": monotonic() + (
-            0 if fault_code(exc) == "storage_busy" and attempts == 1
+            0 if code == "storage_busy" and attempts == 1
             else min(30, 2 ** min(attempts, 5))
         ),
         "automatic_retry_exhausted": exhausted,
-        "message": "Gravação indisponível; amostras pendentes preservadas em memória. "
-        "A aquisição aguarda armazenamento; o ensaio possui uma interrupção. "
-        "Libere espaço/verifique o banco e tente Pausar/Continuar novamente.",
+        "message": (
+            "Banco ocupado. Leituras pendentes preservadas; ao atingir o limite da fila, "
+            "a aquisição aguarda a gravação."
+            if code == "storage_busy" and not exhausted else
+            "Gravação indisponível. Leituras pendentes preservadas em memória. "
+            "Verifique o armazenamento e tente Pausar/Continuar novamente."
+        ),
     }
     # Never stringify SQLAlchemy errors: they can contain the entire raw sample batch.
     if previous is None or (exhausted and not previous["automatic_retry_exhausted"]):

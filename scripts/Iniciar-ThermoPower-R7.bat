@@ -20,7 +20,12 @@ set "THERMOPOWER_REPORT_OUTPUT_DIRECTORY=%THERMOPOWER_APP_DATA_DIR%\reports"
 set "TEMP=%THERMOPOWER_APP_DATA_DIR%\temp"
 set "TMP=%TEMP%"
 if not exist "%TEMP%\." mkdir "%TEMP%"
-if not exist "%TEMP%\." exit /b 3
+if not exist "%TEMP%\." (
+    echo Nao foi possivel criar a pasta temporaria em "%TEMP%".
+    echo Confira a protecao de escrita, o espaco livre e as permissoes de Dados-R7.
+    if not defined THERMOPOWER_BATCH_TEST pause
+    exit /b 3
+)
 echo Dados do ensaio em "%DB%"
 start "" /wait "%APP%ThermoPowerMonitor.exe"
 exit /b %errorlevel%

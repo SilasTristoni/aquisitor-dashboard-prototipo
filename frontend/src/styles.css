@@ -840,16 +840,3 @@ input[type="checkbox"], input[type="radio"] { width: 17px; height: 17px; min-hei
   .source-controls > .button { width: 100%; justify-content: center; }
 }
 
-.gap-tooltip {
-  position: fixed;
-  z-index: 100;
-  max-width: min(270px, 92vw);
-  padding: .6rem .8rem;
-  border: 1px solid var(--border);
-  border-radius: .5rem;
-  background: var(--surface, white);
-  color: var(--text);
-  font-size: .8rem;
-  pointer-events: none;
-}
-.recharts-wrapper:has(.gap-hit:hover) .recharts-tooltip-wrapper { visibility: hidden !important; }

@@ -1086,11 +1086,13 @@ async def start_session(
     payload: SessionCreate, db: Db, user: User = Depends(require_roles("admin", "operator"))
 ) -> SessionStartResult:
     async with acquisition_service.session_start_lock:
-        ids = [i for i in [payload.electrical_device_id, payload.temperature_device_id] if i]
+        requested = (payload.electrical_device_id, payload.temperature_device_id, payload.device_id)
+        ids = [i for i in requested if i]
         try:
             return await _start_session(payload, db, user)
         finally:
             acquisition_service.clear_pending_start(ids)
+            acquisition_service.finish_interval_preparation(ids)
 
 
 async def _start_session(payload: SessionCreate, db: Db, user: User) -> SessionStartResult:
@@ -1150,6 +1152,18 @@ async def _start_session(payload: SessionCreate, db: Db, user: User) -> SessionS
                 "sources": preflight_failures,
             },
         )
+    source_cadences = {}
+    for _, device in devices:
+        if device.protocol not in {"wh_xl32_modbus", "gpm8213_serial"}:
+            continue
+        selected = (payload.thermal_interval_ms if device.protocol == "wh_xl32_modbus"
+                    else payload.electrical_interval_ms)
+        if selected is None and "sample_interval_ms" in payload.model_fields_set:
+            selected = payload.sample_interval_ms
+        default_seconds = (device.metadata_json or {}).get("acquisition_interval_s", 1)
+        interval = selected or round(default_seconds * 1000)
+        source_cadences[str(device.id)] = interval
+        acquisition_service.prepare_interval(device.id, interval)
     common_origin = None
     common_ids = [payload.electrical_device_id, payload.temperature_device_id]
     if all(common_ids):
@@ -1170,8 +1184,11 @@ async def _start_session(payload: SessionCreate, db: Db, user: User) -> SessionS
             ) from exc
     primary_device = devices[0][1]
     values = payload.model_dump(
-        exclude={"device_id", "temperature_device_id", "electrical_device_id", "metadata"}
+        exclude={"device_id", "temperature_device_id", "electrical_device_id", "metadata",
+                 "thermal_interval_ms", "electrical_interval_ms"}
     )
+    if source_cadences and len(set(source_cadences.values())) == 1:
+        values["sample_interval_ms"] = next(iter(source_cadences.values()))
     session = MeasurementSession(
         **values,
         metadata_json=payload.metadata.model_dump(exclude_none=True),
@@ -1181,11 +1198,7 @@ async def _start_session(payload: SessionCreate, db: Db, user: User) -> SessionS
     )
     session.metadata_json = {
         **session.metadata_json,
-        "source_cadence_ms": {
-            str(device.id): (device.metadata_json or {}).get("acquisition_interval_s", 1) * 1000
-            for _, device in devices
-            if device.protocol in {"wh_xl32_modbus", "gpm8213_serial"}
-        },
+        "source_cadence_ms": source_cadences,
     }
     if common_origin is not None:
         session.started_at = common_origin
@@ -1202,7 +1215,7 @@ async def _start_session(payload: SessionCreate, db: Db, user: User) -> SessionS
                     * 1000
                 )
                 for device_id in common_ids
-            },
+            } | source_cadences,
         }
     db.add(session)
     db.flush()
@@ -1443,7 +1456,7 @@ def update_session(
         clock_metadata = {
             key: value
             for key, value in (session.metadata_json or {}).items()
-            if key in {"clock_source", "source_cadence_ms"}
+            if key in {"clock_source", "source_cadence_ms", "source_persistence"}
         }
         session.metadata_json = {**payload.metadata.model_dump(exclude_none=True), **clock_metadata}
     if payload.channel_names is not None:
@@ -1526,6 +1539,13 @@ async def _transition(session_id: int, target: str, db: Session) -> MeasurementS
                 )
         session.status = target if successful_device_ids else previous_status
     else:
+        stopped_at = datetime.now(UTC)
+        sources = {
+            i: r for i in device_ids
+            if (r := acquisition_service.runtimes.get(i)) and r.session_id == session.id
+        }
+        for runtime in sources.values():
+            runtime.paused = True
         for device_id in device_ids:
             try:
                 await acquisition_service.detach_session(device_id)
@@ -1548,9 +1568,24 @@ async def _transition(session_id: int, target: str, db: Session) -> MeasurementS
                     )
             session.status = previous_status
             session.ended_at = None
+            for runtime in sources.values():
+                runtime.paused = previous_status == "paused"
         else:
             session.status = target
-            session.ended_at = datetime.now(UTC)
+            session.ended_at = stopped_at
+            session.metadata_json = {
+                **(session.metadata_json or {}),
+                "source_persistence": {
+                    str(i): {
+                        "accepted": r.accepted_count,
+                        "persisted": r.persisted_count,
+                        "queue_peak_since_attach": r.queue_peak,
+                        "queue_limit_hits_since_attach": r.queue_limit_hits,
+                        "last_commit_ms": r.persist_ms,
+                        "last_writer_wait_ms": r.writer_wait_ms,
+                    } for i, r in sources.items()
+                },
+            }
     for source_error in source_errors:
         db.add(
             SystemEvent(
@@ -2306,9 +2341,9 @@ def download_report(
 
 @router.get("/diagnostics")
 async def diagnostics(db: Db, _: CurrentUser) -> dict:
-    db.execute(select(1)).scalar_one()
+    await run_in_threadpool(db.scalar, select(1))
     statuses = await acquisition_service.all_statuses()
-    disk = shutil.disk_usage(".")
+    disk = await run_in_threadpool(shutil.disk_usage, ".")
     return {
         "backend_online": True,
         "database_online": True,

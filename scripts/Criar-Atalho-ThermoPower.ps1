@@ -5,27 +5,29 @@ $icon = Join-Path $PSScriptRoot 'ThermoPowerMonitor.exe'
 if (!(Test-Path -LiteralPath $batch -PathType Leaf) -or !(Test-Path -LiteralPath $icon -PathType Leaf)) {
     throw 'Extraia o pacote completo antes de criar o atalho.'
 }
-# Keep the shortcut runnable when the removable drive is absent.
-$pathLiteral = "'" + $batch.Replace("'", "''") + "'"
-# WScript.Shell truncates long shortcut arguments. Keep the command in Unicode
-# text so the removable drive path is stored only once and fits ordinary .lnk files.
-$command = "`$batch = $pathLiteral" + '; ' +
-    'if (Test-Path -LiteralPath $batch -PathType Leaf) { ' +
-    'Start-Process -FilePath $batch -WorkingDirectory (Split-Path -LiteralPath $batch) ' +
-    "} else { (New-Object -ComObject WScript.Shell).Popup('Conecte o pendrive do ThermoPower. Se a letra mudou, crie o atalho novamente.',0,'ThermoPower Monitor',48) | Out-Null }"
-$launchArguments = '-NoProfile -WindowStyle Hidden -Command "' + $command + '"'
-if ($launchArguments.Length -gt 1023) {
-    throw 'O caminho do aplicativo excede o limite do atalho. Extraia o pacote em uma pasta mais curta.'
-}
-$linkPath = Join-Path $DesktopDirectory 'ThermoPower Monitor.lnk'
 $shell = New-Object -ComObject WScript.Shell
+$linkPath = Join-Path $DesktopDirectory 'ThermoPower.lnk'
 $link = $shell.CreateShortcut($linkPath)
-$link.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-$link.Arguments = $launchArguments
-$link.WorkingDirectory = $env:LOCALAPPDATA
+$link.TargetPath = $batch
+$link.WorkingDirectory = $PSScriptRoot
+$link.Arguments = ''
 $link.IconLocation = "$icon,0"
 $link.Save()
-if ($shell.CreateShortcut($linkPath).Arguments -cne $launchArguments) {
-    throw 'Falha ao verificar o comando do atalho gravado.'
+$saved = $shell.CreateShortcut($linkPath)
+if ($saved.TargetPath -ne $batch -or $saved.WorkingDirectory -ne $PSScriptRoot) {
+    throw 'Falha ao verificar o atalho gravado.'
+}
+# Keep older desktop and pinned shortcuts working after an upgrade.
+$oldPath = Join-Path $DesktopDirectory 'ThermoPower Monitor.lnk'
+if (Test-Path -LiteralPath $oldPath -PathType Leaf) {
+    $old = $shell.CreateShortcut($oldPath)
+    if ($old.Arguments -like '*Iniciar-ThermoPower-R7.bat*' -or
+        (Split-Path -Leaf $old.TargetPath) -eq 'Iniciar-ThermoPower-R7.bat') {
+        $old.TargetPath = $batch
+        $old.Arguments = ''
+        $old.WorkingDirectory = $PSScriptRoot
+        $old.IconLocation = "$icon,0"
+        $old.Save()
+    }
 }
 Write-Output "Atalho criado em $linkPath"

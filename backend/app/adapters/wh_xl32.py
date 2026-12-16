@@ -12,6 +12,7 @@ from time import monotonic, sleep
 from serial.tools import list_ports
 
 from app.adapters.base import DeviceAdapter, DeviceInformation, DeviceReading, DeviceStatus
+from app.adapters.cadence import SessionCadence
 from app.adapters.transports import (
     SerialTransport,
     SerialTransportConfiguration,
@@ -63,7 +64,7 @@ def temperature(raw: bytes) -> tuple[float | None, str]:
     return value, "good"
 
 
-class WhXl32Adapter(DeviceAdapter):
+class WhXl32Adapter(SessionCadence, DeviceAdapter):
     expected_interval_seconds = 1.0
 
     def __init__(
@@ -312,7 +313,7 @@ class WhXl32Adapter(DeviceAdapter):
             self.last = reading.timestamp
             scheduled = actual + timedelta(seconds=self.expected_interval_seconds)
             yield reading
-            await asyncio.sleep(max(0, self.expected_interval_seconds - (monotonic() - started)))
+            await self.wait_for_next_cycle(started)
 
     async def get_status(self):
         return DeviceStatus(

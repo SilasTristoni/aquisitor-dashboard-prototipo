@@ -36,6 +36,16 @@ class InstanceGuard:
                     fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
             else:
                 raise RuntimeError("Banco não suportado para recuperação de aquisição.")
+        except OSError as exc:
+            # Opening the lock file can fail independently of a competing owner.
+            opened = self.file is not None
+            self.release()
+            if not opened:
+                raise
+            raise RuntimeError(
+                "Não foi possível obter uso exclusivo do banco para aquisição. "
+                "Verifique se outra instância está aberta."
+            ) from exc
         except Exception as exc:
             self.release()
             raise RuntimeError(

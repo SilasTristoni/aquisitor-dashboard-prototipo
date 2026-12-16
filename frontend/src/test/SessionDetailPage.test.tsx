@@ -21,7 +21,10 @@ vi.mock("recharts", () => {
     CartesianGrid: Primitive,
     ComposedChart: Chart,
     Legend: Primitive,
-    Line: Primitive, ReferenceDot: Primitive, ReferenceLine: Primitive, ReferenceArea: Primitive,
+    Line: (props: { dataKey: string; data?: unknown[]; dot: unknown; connectNulls: boolean }) =>
+      <span data-testid={"line-" + props.dataKey} data-own-data={Boolean(props.data)}
+        data-dots={Boolean(props.dot)} data-connected={props.connectNulls} />,
+    ReferenceDot: Primitive, ReferenceLine: Primitive, ReferenceArea: Primitive,
     ResponsiveContainer: Container,
     Tooltip: Primitive,
     XAxis: Primitive,
@@ -271,4 +274,24 @@ test("exports seguem T25/T29/T32, seleção única, todos e potência independen
   await screen.findByRole("button", { name: "T29 — Carcaça", pressed: true });
   expect(screen.getByLabelText("Canais nos arquivos")).toHaveValue("selected");
   expect(screen.getByLabelText("Incluir potência nos arquivos")).toBeChecked();
+});
+
+test("compartilha o eixo e mantém pontos isolados visíveis em ensaios densos", async () => {
+  const timestamp = (index: number) => new Date(Date.parse(session.started_at) + index * 1000).toISOString();
+  const dense = { ...analysis, series: [{
+    electrical: Array.from({ length: 1496 }, (_, i) => ({ timestamp: timestamp(i), active_power_w: i === 0 ? 0 : 100 })),
+    temperatures: Array.from({ length: 1629 }, (_, i) => ({
+      timestamp: timestamp(i), channel_25: i, channel_26: i === 52 ? 0 : null,
+    })),
+  }] };
+  apiMock.mockImplementation((path: string) => Promise.resolve(
+    path === "/sessions/42" ? session : path === "/reports/period/preview" ? dense : { items: [] },
+  ));
+  render(<MemoryRouter initialEntries={["/sessoes/42"]}><Routes><Route path="/sessoes/:id" element={<SessionDetailPage />} /></Routes></MemoryRouter>);
+  for (const key of ["active_power_w", "channel_25", "channel_26"]) {
+    const line = await screen.findByTestId("line-" + key);
+    expect(line).toHaveAttribute("data-own-data", "false");
+    expect(line).toHaveAttribute("data-connected", "true");
+    expect(line).toHaveAttribute("data-dots", String(key === "channel_26"));
+  }
 });

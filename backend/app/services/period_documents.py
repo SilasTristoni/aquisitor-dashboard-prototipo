@@ -530,20 +530,6 @@ def render_executive_summary(
         figure.text(0.77, y, item["friendly_name"] or "—", color="#475569", fontsize=7)
         figure.text(0.89, y, _format_number(item["mean"]), color="#17233F", fontsize=7)
         figure.text(0.955, y, _format_number(item["max"]), color="#17233F", fontsize=7)
-    integrity = (
-        "Cobertura incompleta"
-        if general.get("source_issue_count")
-        else "Íntegra"
-        if not general["gap_count"]
-        else f"{general['gap_count']} lacuna(s)"
-    )
-    figure.text(
-        0.70,
-        0.125,
-        f"Integridade: {integrity}",
-        color="#64748B",
-        fontsize=7,
-    )
     figure.text(
         0.70,
         0.095,
@@ -757,12 +743,8 @@ def render_period_pdf(data: dict[str, Any], request: PeriodReportRequest) -> byt
         [
             "Período analisado",
             format_duration_pt(general["analyzed_period_seconds"]),
-            "Integridade dos dados",
-            "Cobertura incompleta"
-            if general.get("source_issue_count")
-            else "Íntegra"
-            if not general["gap_count"]
-            else f"{general['gap_count']} lacuna(s)",
+            "Leituras elétricas / térmicas",
+            f"{general['electrical_sample_count']} / {general['temperature_sample_count']}",
         ],
         [
             "Potência média",
@@ -1101,6 +1083,8 @@ def render_period_pdf(data: dict[str, Any], request: PeriodReportRequest) -> byt
                     f"P99: {_format_number(item['p99_interval_seconds'], ' s', 2)}. "
                     f"Maior intervalo: {_format_number(item['max_interval_seconds'], ' s', 2)}. "
                 )
+            if item.get("coverage_fraction") is not None:
+                text += f"Cobertura: {_format_number(100 * item['coverage_fraction'], '%', 1)}. "
             if item.get("frequency_reduced"):
                 text += (
                     "Frequência reduzida: as leituras existentes continuam válidas; "

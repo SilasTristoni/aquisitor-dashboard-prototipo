@@ -99,7 +99,12 @@ class SessionMetadataInput(BaseModel):
     observations: str | None = Field(default=None, max_length=4000)
 
 
+SessionInterval = Literal[250, 500, 1000, 2000, 3000, 5000, 10000, 15000, 30000, 60000]
+
+
 class SessionCreate(BaseModel):
+    electrical_interval_ms: SessionInterval | None = None
+    thermal_interval_ms: SessionInterval | None = None
     device_id: int | None = None
     temperature_device_id: int | None = None
     electrical_device_id: int | None = None
