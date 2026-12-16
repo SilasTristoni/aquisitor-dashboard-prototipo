@@ -21,13 +21,12 @@ sys.path.insert(0, str(BACKEND))
 
 async def exercise(directory):
     import httpx
-    from fastapi.testclient import TestClient
-
     from app.adapters.base import DeviceReading
     from app.core.database import SessionLocal, engine
     from app.fleet.agent import Config, Spool, exchange
     from app.fleet.server import app
     from app.models.entities import MeasurementSession
+    from fastapi.testclient import TestClient
 
     total = 86401
     with TestClient(app) as client:
