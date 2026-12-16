@@ -1,0 +1,12 @@
+*
+!requirements.txt
+!alembic.ini
+!fleet.ini
+!app/
+!alembic/
+**/__pycache__/
+**/*.pyc
+**/*.db
+**/*.sqlite*
+**/*.log
+**/.env*

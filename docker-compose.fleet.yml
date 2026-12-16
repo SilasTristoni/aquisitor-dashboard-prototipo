@@ -1,0 +1,58 @@
+name: thermopower-fleet
+services:
+  database:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: thermopower
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Senha do administrador PostgreSQL}
+      FLEET_DB_PASSWORD: ${FLEET_DB_PASSWORD:?Senha de aplicativo}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./scripts/fleet-init.sh:/docker-entrypoint-initdb.d/10-fleet.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d thermopower"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.fleet
+    environment:
+      THERMOPOWER_ENVIRONMENT: production
+      THERMOPOWER_DATABASE_URL: postgresql+psycopg://fleet:${FLEET_DB_PASSWORD:?Senha de aplicativo}@database:5432/thermopower
+      THERMOPOWER_JWT_SECRET: ${THERMOPOWER_JWT_SECRET:?Segredo JWT}
+      THERMOPOWER_DEMO_ADMIN_EMAIL: ${FLEET_ADMIN_EMAIL:?E-mail inicial}
+      THERMOPOWER_DEMO_ADMIN_PASSWORD: ${FLEET_ADMIN_PASSWORD:-}
+    depends_on:
+      database:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
+      interval: 15s
+      timeout: 6s
+      retries: 10
+    restart: unless-stopped
+  proxy:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.fleet
+    environment:
+      FLEET_HOST: ${FLEET_HOST:?DNS autorizado}
+    ports:
+      - "${FLEET_BIND:-127.0.0.1}:443:443"
+    volumes:
+      - tls:/data
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://backend:8000/health >/dev/null && test -s /srv/fleet.html"]
+      interval: 20s
+      timeout: 6s
+      retries: 5
+    restart: unless-stopped
+volumes:
+  pgdata:
+  tls:

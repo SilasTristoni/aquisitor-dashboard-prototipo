@@ -1,0 +1,11 @@
+FROM python:3.13-slim
+WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 MPLCONFIGDIR=/tmp/mpl
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt && useradd --create-home --uid 10001 fleet
+COPY alembic.ini fleet.ini ./
+COPY alembic ./alembic
+COPY app ./app
+RUN echo "0.7.1-fleet.1" > /app/VERSION.txt
+USER fleet
+CMD ["sh","-ec","alembic upgrade head && alembic -c fleet.ini upgrade head && exec uvicorn app.fleet.server:app --host 0.0.0.0 --port 8000 --no-access-log"]
