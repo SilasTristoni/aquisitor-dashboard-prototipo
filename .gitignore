@@ -26,3 +26,9 @@ release/
 *.zip
 *.exe
 *.acquisition.lock
+
+# Never version machine credentials, local queues or the central UI bundle.
+**/agent.json
+**/queue.sqlite*
+frontend/dist-fleet/
+.env.fleet
