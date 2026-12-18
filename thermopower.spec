@@ -10,6 +10,7 @@ datas = [
     (os.environ.get("THERMOPOWER_PACKAGE_BUILD_INFO", str(root / "build" / "build-info.json")), "."),
     (str(root / "build" / "user-guide.pdf"), "help"),
     (str(root / "frontend" / "dist"), "frontend"),
+    (str(backend / "app/services/offline_report.html"), "app/services"),
     (str(backend / "alembic"), "alembic"),
     (str(backend / "alembic.ini"), "."),
 ]

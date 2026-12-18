@@ -321,6 +321,22 @@ class PeriodReportRequest(BaseModel):
         return self
 
 
+class OfflineReportRequest(PeriodReportRequest):
+    session_ids: list[int] = Field(min_length=1, max_length=1)
+    channels: list[int] = Field(max_length=32)
+    include_power: bool = Field(strict=True)
+    include_temperatures: bool = Field(strict=True)
+    include_electrical_details: Literal[False] = False
+    include_company_identity: bool = Field(default=False, strict=True)
+    include_alerts: Literal[False] = False
+
+    @model_validator(mode="after")
+    def explicit_selection(self) -> "OfflineReportRequest":
+        if self.include_temperatures != bool(self.channels):
+            raise ValueError("Indique exatamente quais canais térmicos serão exportados.")
+        return self
+
+
 class UsbAssociationRequest(BaseModel):
     port: str = Field(min_length=1, max_length=120)
     device_id: int = Field(ge=1)

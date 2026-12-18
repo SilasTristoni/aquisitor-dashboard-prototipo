@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'sha256-$digest'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$title · ThermoPower Monitor</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f6fc;color:#172541;font:15px/1.45 system-ui,sans-serif;overflow-wrap:anywhere}
+header{background:#101b34;color:white;border-bottom:3px solid #22c8c0}
+main,header div{max-width:1240px;margin:auto;padding:22px 4%}
+header div,section,.tools,#legend,#company{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header div,section{justify-content:space-between}
+header div{padding-block:16px}
+header b{font-size:17px;display:flex;align-items:center;gap:9px}
+svg{background:linear-gradient(135deg,#386bec,#1bbaa9);border-radius:9px}
+header span,small{text-transform:uppercase;font-size:11px;font-weight:750;letter-spacing:.12em;color:#99e7e1}
+small{color:#275fca}
+h1{font-size:clamp(22px,3vw,32px);margin:0 0 4px;line-height:1.2}
+#company{font-weight:650;color:#395276;margin-bottom:10px}
+#company:empty{display:none}
+img{max-height:46px;max-width:150px}
+h2{font-size:18px;margin:0}
+p,footer,#read{color:#506382;margin:6px 0;font-size:14px}
+.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:12px;margin:20px 0}
+article,.panel{background:white;border:1px solid #dbe3f1;border-radius:15px;box-shadow:0 4px 12px #1a315508}
+article{padding:16px;color:#526582;font-size:13px;font-weight:600;border-top:3px solid #95b5f5}
+strong{font-size:clamp(18px,2.3vw,25px);display:block;color:#132343;line-height:1.25;margin-top:6px}
+.panel{padding:20px;margin-bottom:16px}
+button{min-height:42px;min-width:42px;border:1px solid #ccd8ea;background:white;color:#234370;border-radius:9px;padding:7px 12px;font:600 14px system-ui;cursor:pointer}
+button:hover,button:focus-visible{background:#edf4ff}
+button[aria-pressed=false]{opacity:.58;text-decoration:line-through}
+button:disabled{opacity:.45;cursor:default}
+#legend{margin:14px 0;gap:6px}
+#legend button{font-size:13px;max-width:100%;overflow-wrap:anywhere}
+i{display:inline-block;width:14px;height:4px;vertical-align:middle;margin-right:6px;border-radius:3px}
+canvas{width:100%;height:clamp(265px,39vh,460px);display:block;touch-action:none;cursor:crosshair}
+#read{padding:11px 12px;background:#edf4ff;color:#25467d;border-radius:9px;font-variant-numeric:tabular-nums}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:14px;margin-top:10px}
+td,th{text-align:right;padding:10px;border-bottom:1px solid #e4eaf5}
+th:first-child{text-align:left}
+thead{color:#526582}
+footer{padding-bottom:14px}
+@media(max-width:1000px){
+ .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:760px){
+ main,header div{padding:14px 12px}
+ .metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:14px 0}
+ article,.panel{padding:11px}
+ .tools,#legend{gap:5px}
+ #legend{display:grid;grid-template-columns:repeat(auto-fit,minmax(76px,1fr));max-height:191px;overflow-y:auto}
+ #legend button{padding-inline:2px;font-size:12px}
+ #legend i{width:10px;margin-right:4px}
+ #legend span{display:none}
+ button{min-height:44px;padding:6px 10px}
+ header span{font-size:10px}
+ thead{position:absolute;clip-path:inset(100%);width:1px;height:1px;overflow:hidden}
+ tr{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+ th{grid-column:1/-1;padding:10px 0 4px;border:0}
+ td{text-align:left;font-size:13px;padding:4px 2px 9px}
+ td:before{display:block;font-size:11px;color:#506382}
+ td:nth-child(2):before{content:"Leituras"}td:nth-child(3):before{content:"Mín."}td:nth-child(4):before{content:"Média"}td:nth-child(5):before{content:"Máx."}
+}
+@media print{.tools{display:none}article,tr{break-inside:avoid}canvas{height:300px}}
+</style>
+</head>
+<body>
+<header><div><b><svg width="32" height="32" aria-hidden="true"><path d="M4 16H10L14 7L19 25L23 16H28" stroke="white" fill="none" stroke-width="2"/></svg>ThermoPower Monitor</b><span>Relatório offline</span></div></header>
+<main>
+<div id="company">$company</div>
+<h1>$title</h1>
+<p>$period</p>
+<div class="metrics">$cards</div>
+<p id="fallback">Para explorar o gráfico, abra o arquivo em um navegador com JavaScript habilitado.</p>
+<div class="panel" id="chart" hidden>
+<section><div><small>Curvas do ensaio</small><h2 id="heading">Medições</h2></div>
+<div class="tools"><button id="minus" aria-label="Diminuir zoom">−</button><button id="plus" aria-label="Aumentar zoom">+</button><button id="reset">Restaurar</button><button id="all">Mostrar todas</button></div></section>
+<div id="legend" aria-label="Séries visíveis"></div>
+<canvas aria-label="Gráfico de medições por tempo decorrido"></canvas>
+<div id="read">Toque em uma curva para consultar a leitura mais próxima.</div>
+<p>Selecione as séries acima. Os nomes completos estão na tabela. Use dois dedos ou os botões para ampliar e arraste para percorrer o período.</p>
+</div>
+<div class="panel"><small>Período completo selecionado</small><h2>Indicadores por série</h2>
+<table><thead><tr><th>Série</th><th>Leituras</th><th>Mínima</th><th>Média</th><th>Máxima</th></tr></thead><tbody>$rows</tbody></table>
+<p>Os indicadores consideram todas as leituras válidas da seleção. Em séries extensas, o gráfico mantém uma seleção de pontos reais e seus extremos. As linhas entre leituras são apenas guias visuais.</p></div>
+<footer>Cópia local sem senha ou expiração. Quem receber o arquivo terá acesso a todas as séries incluídas, mesmo quando ocultas no gráfico.</footer>
+</main>
+<script type="application/json" id="data">$payload</script>
+<script>
+"use strict";
+const el=id=>document.getElementById(id);
+const {start,end,zone,series}=JSON.parse(el("data").textContent);
+const clock=new Intl.DateTimeFormat("pt-BR",{timeZone:zone,dateStyle:"short",timeStyle:"medium"});
+const number=new Intl.NumberFormat("pt-BR",{maximumFractionDigits:3});
+const canvas=document.querySelector("canvas"),ctx=canvas.getContext("2d");
+const duration=end-start, minimum=Math.min(duration,Math.max(10000,duration/512));
+let left=start,span=duration,width,height,frame,probe=null;
+const clamp=(v,lo,hi)=>Math.max(lo,Math.min(v,hi));
+const elapsed=ms=>[Math.floor(ms/3600000),Math.floor(ms/60000)%60,Math.floor(ms/1000)%60].map(n=>String(n).padStart(2,"0")).join(":");
+const hint=el("read").textContent;
+el("chart").hidden=false;
+el("fallback").hidden=true;
+function refresh(){
+  if(!frame) frame=requestAnimationFrame(draw);
+}
+function range(nextLeft,nextSpan){
+  span=clamp(nextSpan,minimum,duration);
+  left=clamp(nextLeft,start,end-span);
+  probe=null;
+  refresh();
+}
+function zoom(factor,x=0.5){
+  const next=clamp(span*factor,minimum,duration);
+  range(left+(span-next)*x,next);
+}
+el("plus").onclick=()=>zoom(0.5);
+el("minus").onclick=()=>zoom(2);
+el("reset").onclick=()=>range(start,duration);
+el("all").onclick=()=>{for(const s of series)s.button.setAttribute("aria-pressed","true");probe=null;refresh()};
+for(const s of series){
+  const button=document.createElement("button"),swatch=document.createElement("i");
+  swatch.style.backgroundColor=s.color;
+  const [code,...rest]=s.label.split(" — ");
+  const detail=document.createElement("span");
+  detail.textContent=rest.length?" — "+rest.join(" — "):"";
+  button.title=s.label;
+  button.setAttribute("aria-label",s.label);
+  button.append(swatch,code,detail);
+  button.setAttribute("aria-pressed","true");
+  button.onclick=()=>{
+    button.setAttribute("aria-pressed",String(button.getAttribute("aria-pressed")!=="true"));
+    probe=null;refresh();
+  };
+  s.button=button;
+  s.min=Infinity;s.max=-Infinity;
+  for(const [,v] of s.points){s.min=Math.min(s.min,v);s.max=Math.max(s.max,v)}
+  el("legend").append(button);
+}
+function draw(){
+  frame=0;
+  const ratio=Math.min(devicePixelRatio||1,2);
+  width=canvas.clientWidth;height=canvas.clientHeight;
+  if(!width||!height)return;
+  if(canvas.width!==Math.round(width*ratio)||canvas.height!==Math.round(height*ratio)){
+    canvas.width=Math.round(width*ratio);canvas.height=Math.round(height*ratio);
+  }
+  ctx.setTransform(ratio,0,0,ratio,0,0);ctx.clearRect(0,0,width,height);
+  const active=series.filter(s=>s.button.getAttribute("aria-pressed")==="true");
+  const thermal=active.filter(s=>s.unit==="°C"),power=active.filter(s=>s.unit==="W");
+  const groups=[thermal,power].filter(a=>a.length);
+  el("heading").textContent=groups.map(a=>a[0].unit==="W"?"Potência":"Temperatura").join(" e ").replace("e Potência","e potência")||"Selecione uma série";
+  el("minus").disabled=span>=duration;el("plus").disabled=span<=minimum;
+  for(const s of series)s.button.disabled=active.length===1&&s===active[0];
+  const plot=width-100,h=height-60,x=t=>50+(t-left)*plot/span;
+  ctx.font="11px system-ui";ctx.lineWidth=1;
+  for(let i=0;i<=4;i++){
+    ctx.strokeStyle="#dfe7f3";ctx.beginPath();ctx.moveTo(50,28+h*i/4);ctx.lineTo(width-50,28+h*i/4);ctx.stroke();
+  }
+  ctx.textAlign="center";ctx.fillStyle="#506382";
+  const ticks=plot>750?8:plot>420?4:2;
+  for(let i=0;i<=ticks;i++)ctx.fillText(elapsed(left-start+span*i/ticks),50+plot*i/ticks,height-8);
+  let best=null;
+  for(const group of groups){
+    const watts=group===power;
+    const low=Math.min(...group.map(s=>s.min)),high=Math.max(...group.map(s=>s.max));
+    const pad=Math.max((high-low)*0.06,0.5);
+    const y=v=>28+h*(high+pad-v)/(high-low+2*pad);
+    ctx.textAlign=watts?"left":"right";ctx.fillStyle=watts?"#2563eb":"#526582";
+    const axis=watts?width-44:44;
+    ctx.fillText(group[0].unit,axis,13);
+    for(let i=0;i<=4;i++)ctx.fillText(number.format(+(high+pad-i*(high-low+2*pad)/4).toFixed(1)),axis,32+h*i/4,43);
+    ctx.save();ctx.beginPath();ctx.rect(48,24,plot+4,h+8);ctx.clip();
+    for(const s of group){
+      ctx.lineWidth=watts?2:1.6;ctx.strokeStyle=ctx.fillStyle=s.color;ctx.beginPath();
+      for(const [t,v] of s.points){
+        const px=x(t),py=y(v);
+        ctx.lineTo(px,py);
+        if(s.points.length===1)ctx.fillRect(px-2,py-2,4,4);
+        if(probe&&t>=left&&t<=left+span){
+          const distance=(px-probe.x)**2+(py-probe.y)**2;
+          if(!best||distance<best.distance)best={distance,px,py,t,v,s};
+        }
+        if(t>left+span)break;
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  if(best){
+    const {px,py,t,v,s}=best;
+    ctx.fillStyle=s.color;ctx.beginPath();ctx.arc(px,py,5,0,2*Math.PI);ctx.fill();
+    el("read").textContent=s.label+" · "+number.format(v)+" "+s.unit+" · "+clock.format(t)+" · +"+elapsed(t-start);
+  }else el("read").textContent=probe?"Nenhum ponto visível neste recorte.":hint;
+}
+const fingers=new Map();
+function locationInChart(e){
+  const rect=canvas.getBoundingClientRect();
+  return {x:e.clientX-rect.left,y:e.clientY-rect.top};
+}
+const fraction=x=>clamp((x-50)/(width-100),0,1);
+canvas.onwheel=e=>{e.preventDefault();zoom(e.deltaY>0?1.3:1/1.3,fraction(locationInChart(e).x))};
+canvas.onpointerdown=e=>{
+  canvas.setPointerCapture(e.pointerId);
+  probe=locationInChart(e);fingers.set(e.pointerId,probe);refresh();
+};
+canvas.onpointermove=e=>{
+  const p=locationInChart(e),old=fingers.get(e.pointerId);
+  if(!old){if(e.pointerType==="mouse"){probe=p;refresh()}return}
+  fingers.set(e.pointerId,p);
+  if(fingers.size===2){
+    const other=[...fingers.values()].find(v=>v!==p);
+    const distance=v=>Math.max(5,Math.hypot(v.x-other.x,v.y-other.y));
+    zoom(distance(old)/distance(p),fraction((other.x+p.x)/2));
+  }else if(span<duration&&old.x!==p.x) range(left+(old.x-p.x)*span/(width-100),span);
+  else {probe=p;refresh()}
+};
+canvas.onlostpointercapture=canvas.onpointercancel=canvas.onpointerup=e=>fingers.delete(e.pointerId);
+new ResizeObserver(refresh).observe(canvas);
+refresh();
+</script>
+</body>
+</html>

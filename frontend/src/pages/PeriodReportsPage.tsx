@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { AvailabilityDetails } from "../components/AvailabilityOverlay";
 import { availabilityDomain } from "../utils/availability";
 import type { AvailabilityInterval } from "../utils/availability";
@@ -330,6 +331,7 @@ export default function PeriodReportsPage() {
           <Panel title="Relatório por sessão" kicker="ENSAIO REGISTRADO">
             <label className="field"><span>Sessão</span><select value={sessionId} onChange={(event) => setSessionId(Number(event.target.value))}>{sessions.map((session) => <option key={session.id} value={session.id}>{session.name}</option>)}</select></label>
             <div className="report-buttons"><button className="button primary" disabled={!selected} onClick={() => void exportSession("pdf")}><FileText /> PDF</button><button className="button secondary" disabled={!selected} onClick={() => void exportSession("xlsx")}><FileSpreadsheet /> XLSX</button><button className="button ghost" disabled={!selected} onClick={() => void exportSession("csv")}><Download /> CSV</button></div>
+            {selected && <p className="hint"><Link to={`/sessoes/${sessionId}`}>Abrir ensaio para gerar HTML offline</Link> · Confira o período e use Exportar → HTML interativo.</p>}
           </Panel>
           <Panel title="Sessão selecionada" kicker="RESUMO">{selected ? <div className="report-preview"><p>RELATÓRIO DE MEDIÇÃO</p><h2>{selected.name}</h2><div><span>Equipamento</span><strong>{selected.device_name}</strong></div><div><span>Operador</span><strong>{selected.operator}</strong></div><div><span>Leituras</span><strong>{selected.sample_count.toLocaleString("pt-BR")}</strong></div><div><span>Alertas</span><strong>{selected.alert_count}</strong></div></div> : <Empty title="Nenhuma sessão registrada ainda" text="Inicie um ensaio para gerar relatórios por sessão." />}</Panel>
         </div>

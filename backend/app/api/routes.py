@@ -68,6 +68,7 @@ from app.schemas.contracts import (
     ChannelProfileCreate,
     DeviceInput,
     LoginRequest,
+    OfflineReportRequest,
     PeriodReportRequest,
     ProtocolProbeRequest,
     SerialDiagnosticCloseRequest,
@@ -94,6 +95,7 @@ from app.services.device_policy import (
 )
 from app.services.diagnostic_export import create_diagnostic_zip
 from app.services.imports import create_import_session
+from app.services.offline_report import render_offline_report
 from app.services.period_documents import (
     render_executive_summary,
     render_period_chart,
@@ -2123,7 +2125,7 @@ def _report_response(content, payload, extension, media_type, default_title=None
 def preview_export_name(
     user: CurrentUser,
     name: str = Query(max_length=240),
-    extension: Literal["pdf", "xlsx", "csv", "png", "jpeg"] = "pdf",
+    extension: Literal["pdf", "xlsx", "csv", "png", "jpeg", "html"] = "pdf",
     session_id: int = Query(gt=0),
 ) -> dict:
     return {
@@ -2143,6 +2145,7 @@ def _finish_period_report(
             "pdf": "application/pdf",
             "png": "image/png",
             "jpeg": "image/jpeg",
+            "html": "text/html",
         }[extension]
         default_title = (
             f"{payload.title}-resumo-executivo"
@@ -2172,6 +2175,20 @@ def _finish_period_report(
 def preview_period_report(payload: PeriodReportRequest, db: Db, _: CurrentUser) -> dict:
     try:
         return PeriodReportDataService(db).preview(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/reports/period/html")
+def download_offline_report(payload: OfflineReportRequest, db: Db, user: CurrentUser) -> Response:
+    report = _period_report_record(db, payload, user, "html")
+    try:
+        return _finish_period_report(
+            db,
+            report,
+            payload,
+            lambda: render_offline_report(PeriodReportDataService(db).collect(payload), payload),
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

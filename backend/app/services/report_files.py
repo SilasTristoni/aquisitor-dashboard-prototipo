@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from app.core.config import get_settings
 
-FORMATS = {"pdf", "xlsx", "csv", "png", "jpeg"}
+FORMATS = {"pdf", "xlsx", "csv", "png", "jpeg", "html"}
 _RESERVED = re.compile(r"^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³])(?:\.|$)", re.I)
 
 
@@ -20,7 +20,7 @@ def filename(name: str, extension: str, session_id: int | None = None) -> str:
         raise ValueError("Formato de exportação inválido")
     stem = unicodedata.normalize("NFC", name)
     stem = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', "-", stem).strip(" .")
-    stem = re.sub(r"(?:\.(?:pdf|xlsx|csv|png|jpe?g))+$", "", stem, flags=re.I)
+    stem = re.sub(r"(?:\.(?:pdf|xlsx|csv|png|jpe?g|html))+$", "", stem, flags=re.I)
     # Bound both NTFS UTF-16 units and the UTF-8 directory entry on other filesystems.
     stem = stem[:100].encode("utf8")[:180].decode("utf8", "ignore").strip(" .")
     if not stem.strip(" -._"):

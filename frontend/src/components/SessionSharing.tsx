@@ -54,6 +54,7 @@ export function SessionSharing({ sessionId, channels, includePower = true, inclu
     <details ref={disclosure} className="disclosure-card"><summary className="button secondary">Compartilhar resultado</summary>
       <form className="compact-form" onSubmit={(event) => void create(event)}>
         <p className="hint">Compartilhe os canais selecionados e o período oficial salvo. O portal exige sessão finalizada e publica uma cópia independente dos resultados. Escolha o prazo e os arquivos disponíveis.</p>
+        <p className="hint">O portal externo é opcional e requer internet e servidor configurado (Render). O link permite senha, expiração e revogação. Arquivos já baixados e o HTML offline continuam acessíveis após a revogação.</p>
         <div className="form-grid"><label className="field"><span>Destino do resultado</span><select name="destination" value={destination} onChange={event => setDestination(event.target.value)}><option value="local">Nesta instalação</option><option value="portal">Portal externo</option></select></label>
           <label className="field"><span>Senha opcional</span><input name="password" type="password" autoComplete="new-password" maxLength={72} placeholder="Sem senha" /></label>
           <label className="field"><span>Expiração</span><select name="expiry" defaultValue="7"><option value="1">24 h</option><option value="7">7 dias</option><option value="30">30 dias</option><option value="0">Sem expiração</option></select></label>

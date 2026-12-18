@@ -222,7 +222,14 @@ function SessionDetailContent() {
     try {
       const suffix = ["png", "jpeg"].includes(kind) ? `chart.${kind}` : kind;
       const endpoint = `/reports/period/${suffix}`;
-      const body = { ...reportPayload(), channels: exportChannels === "selected" ? selectedChannels : null,
+      const selection = choice.offline;
+      const body = selection ? {
+        start: appliedPeriod?.start, end: appliedPeriod?.end, session_ids: [Number(id)],
+        title: choice.name.trim().length >= 2 ? choice.name.trim().slice(0, 180) : "Ensaio ThermoPower",
+        output_name: choice.name, destination: choice.destination, channels: selection.channels,
+        include_temperatures: Boolean(selection.channels.length), include_power: selection.power,
+        include_company_identity: selection.identity,
+      } : { ...reportPayload(), channels: exportChannels === "selected" ? selectedChannels : null,
         include_power: includePower, include_electrical_details: includePower,
         output_name: choice.name, destination: choice.destination };
       if (choice.destination === "local") {
@@ -310,6 +317,7 @@ function SessionDetailContent() {
         <Link className="button ghost" to="/comparacao">Comparar</Link>
         {canOperate && <button className="button secondary" aria-expanded={editing} onClick={() => { setEditing(!editing); if (!editing) window.setTimeout(() => document.getElementById("session-identification")?.scrollIntoView({ behavior: "smooth" }), 0); }}>Editar informações</button>}
         <ExportMenu disabled={Boolean(busy)} items={[
+          { label: "HTML interativo · offline", action: () => setExportFormat("html") },
           { label: "PDF técnico", action: () => setExportFormat("pdf") },
           { label: "Resumo executivo · PDF", action: () => setExportFormat("executive.pdf") },
           { label: "Resumo executivo · PNG", action: () => setExportFormat("executive.png") },
@@ -318,7 +326,12 @@ function SessionDetailContent() {
           { label: "Imagem do gráfico", action: () => setExportFormat("png") },
         ]} />
       </>} />
-    {exportFormat && <SessionExportDialog sessionId={Number(id)} title={session.name} initial={exportFormat}
+    {exportFormat && <SessionExportDialog key={id} scope={analysis && appliedPeriod ? {
+      period: `${formatDate(appliedPeriod.start)} → ${formatDate(appliedPeriod.end)}`,
+      channels, labels: analysis.channel_labels ?? {},
+      selected: exportChannels === "selected" ? selectedChannels : channels,
+      power: includePower && !hiddenSeries.includes("active_power_w"),
+    } : undefined} sessionId={Number(id)} title={session.name} initial={exportFormat}
       busy={Boolean(busy)} canSave={canOperate} close={() => setExportFormat(null)} submit={exportFile} />}
     {exportResult && <p role="status" style={{overflowWrap:"anywhere"}}>{exportResult}</p>}
     {error && <ErrorNotice message={error} retry={retryExport} sessionId={Number(id)} />}
